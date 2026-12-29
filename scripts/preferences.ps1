@@ -1,6 +1,6 @@
 # Exercise the real GPUI controls through this test instance's own client area.
 # No global input, sign-in setting changes or audio playback.
-param([ValidateSet("debug","release")][string]$Profile="release",[string]$Executable)
+param([ValidateSet("debug","release")][string]$Profile="release",[string]$Executable,[switch]$TestShortcut)
 $ErrorActionPreference='Stop'
 if (!('PetInput' -as [type])) {Add-Type -Path "$PSScriptRoot/PetInput.cs"}
 $oldDpi=[PetInput]::SetThreadDpiAwarenessContext(-4)
@@ -89,6 +89,35 @@ try {
     # The sign-in control is deliberately not touched.
     Wait-Setting { $s=Get-Setting; $s.activity -eq 3 -and $s.sleep_minutes -eq 2 -and
         $s.volume -eq 50 -and $s.audio -eq $false -and $s.hide_fullscreen -eq $false } 'saved preferences'
+    if($TestShortcut){
+        # Briefly occupy the configured key chord, then free it. Never send
+        # global keystrokes. WM_HOTKEY goes solely to the pet started above.
+        $bound=$false
+        try{
+            $bound=[PetInput]::RegisterHotKey(0,0x2601,0x4007,0x44)
+            Assert-Setting $bound 'shortcut free before test'
+            Click-Setting 430 425
+            Start-Sleep -Milliseconds 850
+            Assert-Setting (!(Get-Setting).shortcut) 'conflicting shortcut refused'
+            Assert-Setting ([PetInput]::UnregisterHotKey(0,0x2601)) 'release temporary shortcut'
+            $bound=$false
+            Click-Setting 430 425
+            Wait-Setting { (Get-Setting).shortcut } 'registration successful'
+            $bound=[PetInput]::RegisterHotKey(0,0x2601,0x4007,0x44)
+            Assert-Setting (!$bound) 'DePet has registered the shortcut'
+            Click-Setting 419 204
+            Wait-Setting { ((Get-Style) -band 32) -ne 0 } 'quiet before shortcut'
+            [void][PetInput]::PostMessageW($pet,0x312,0x2510,0x440007)
+            Wait-Setting { ((Get-Style) -band 32) -eq 0 } 'shortcut recalls from quiet mode'
+            Click-Setting 430 425
+            Wait-Setting { !(Get-Setting).shortcut } 'shortcut disabled'
+            $bound=[PetInput]::RegisterHotKey(0,0x2601,0x4007,0x44)
+            Assert-Setting $bound 'shortcut free after test'
+            'PASS: shortcut conflict, registration, recall notification and cleanup'
+        }finally{
+            if($bound){[void][PetInput]::UnregisterHotKey(0,0x2601)}
+        }
+    }
     Click-Setting 430 (($r.Bottom-$r.Top)/$scale-29)
     Wait-Setting { ![PetInput]::IsWindowVisible($prefs) } 'Done closes preferences'
     Assert-Setting ([PetInput]::IsWindowVisible($pet)) 'pet survives closing settings'

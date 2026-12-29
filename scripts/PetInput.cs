@@ -55,6 +55,8 @@ public static class PetInput {
     }
     [DllImport("user32")] public static extern uint GetGuiResources(IntPtr process, uint flags);
     [DllImport("user32")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32")] public static extern bool RegisterHotKey(IntPtr hwnd, int id, uint mods, uint key);
+    [DllImport("user32")] public static extern bool UnregisterHotKey(IntPtr hwnd, int id);
     [DllImport("user32")] static extern bool ClientToScreen(IntPtr hwnd, ref Point p);
     [DllImport("user32")] static extern bool GetClientRect(IntPtr hwnd, out Rect r);
     public static Rect Client(IntPtr hwnd) {
