@@ -31,6 +31,7 @@ enum Edit {
 
 pub struct Preferences {
     native: Rc<Native>,
+    focus: FocusHandle,
     page: usize,
     startup: Option<bool>,
     last: Settings,
@@ -38,10 +39,13 @@ pub struct Preferences {
 }
 
 impl Preferences {
-    pub fn new(native: Rc<Native>) -> Self {
+    pub fn new(native: Rc<Native>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let last = native.settings.get();
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         Self {
             native,
+            focus,
             page: 0,
             startup: startup::enabled().ok(),
             last,
@@ -109,8 +113,50 @@ impl Preferences {
         action: Edit,
         on: bool,
     ) -> Stateful<Div> {
+        let label = label.into();
+        let accessible = match action {
+            Edit::Zoom(n) => {
+                if n < 0 {
+                    "缩小桌宠"
+                } else {
+                    "放大桌宠"
+                }
+            }
+            Edit::Opacity(n) => {
+                if n < 0 {
+                    "降低不透明度"
+                } else {
+                    "提高不透明度"
+                }
+            }
+            Edit::Nap(n) => {
+                if n < 0 {
+                    "提前自动休息"
+                } else {
+                    "延后自动休息"
+                }
+            }
+            Edit::Volume(n) => {
+                if n < 0 {
+                    "调低音量"
+                } else {
+                    "调高音量"
+                }
+            }
+            _ => label.as_ref(),
+        }
+        .to_owned();
         div()
             .id(("button", id))
+            .role(Role::Button)
+            .aria_label(accessible)
+            .tab_index(if id == 50 { 0 } else { id as isize + 1 })
+            .border_1()
+            .border_color(rgba(0))
+            .focus_visible(|d| d.border_color(rgb(TEXT)))
+            .when(matches!(action, Edit::Mode(_) | Edit::Activity(_)), |d| {
+                d.aria_toggled(if on { Toggled::True } else { Toggled::False })
+            })
             .flex()
             .items_center()
             .justify_center()
@@ -123,20 +169,33 @@ impl Preferences {
             .bg(rgb(if on { GOLD } else { INSET }))
             .text_color(rgb(if on { BG } else { TEXT }))
             .hover(move |d| d.bg(rgb(if on { 0xffd581 } else { 0x454555 })))
-            .child(label.into())
+            .child(label)
             .on_click(cx.listener(move |this, _, w, cx| this.edit(action, w, cx)))
     }
 
-    fn toggle(cx: &mut Context<Self>, id: usize, on: bool, action: Edit) -> AnyElement {
+    fn toggle(
+        cx: &mut Context<Self>,
+        id: usize,
+        on: bool,
+        action: Edit,
+        label: &'static str,
+    ) -> AnyElement {
         div()
             .id(("toggle", id))
+            .role(Role::Switch)
+            .aria_label(label)
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .tab_index(id as isize + 1)
+            .border_1()
+            .border_color(rgba(0))
+            .focus_visible(|d| d.border_color(rgb(TEXT)))
             .cursor_pointer()
             .rounded_full()
             .w(px(43.))
             .h(px(24.))
             .flex()
             .items_center()
-            .p(px(3.))
+            .p(px(2.))
             .when(on, |d| d.justify_end())
             .bg(rgb(if on { GOLD } else { 0x525264 }))
             .child(
@@ -245,7 +304,7 @@ impl Preferences {
             Self::row(
                 "始终置顶",
                 "让小猫显示在其他窗口上方",
-                Self::toggle(cx, 24, s.topmost, Edit::Top),
+                Self::toggle(cx, 24, s.topmost, Edit::Top, "始终置顶"),
             ),
         ])
     }
@@ -274,7 +333,7 @@ impl Preferences {
             Self::row(
                 "互动音效",
                 "单击喵叫，来回抚摸会呼噜",
-                Self::toggle(cx, 35, s.audio, Edit::Audio),
+                Self::toggle(cx, 35, s.audio, Edit::Audio, "互动音效"),
             ),
             Self::row(
                 "音量",
@@ -292,7 +351,7 @@ impl Preferences {
 
     fn system(&self, s: Settings, cx: &mut Context<Self>) -> Div {
         let startup = if let Some(on) = self.startup {
-            Self::toggle(cx, 41, on, Edit::Startup)
+            Self::toggle(cx, 41, on, Edit::Startup, "开机启动")
         } else {
             div()
                 .text_color(rgb(SUB))
@@ -303,13 +362,13 @@ impl Preferences {
             Self::row(
                 "全屏时隐藏",
                 "退出全屏后自动回到桌面",
-                Self::toggle(cx, 40, s.hide_fullscreen, Edit::Fullscreen),
+                Self::toggle(cx, 40, s.hide_fullscreen, Edit::Fullscreen, "全屏时隐藏"),
             ),
             Self::row("开机启动", "登录 Windows 后启动当前程序", startup),
             Self::row(
                 "全局召回快捷键",
                 "Ctrl + Alt + Shift + D",
-                Self::toggle(cx, 42, s.shortcut, Edit::Shortcut),
+                Self::toggle(cx, 42, s.shortcut, Edit::Shortcut, "全局召回快捷键"),
             ),
         ])
     }
@@ -327,6 +386,8 @@ impl Render for Preferences {
         for (i, name) in ["外观", "互动", "系统"].into_iter().enumerate() {
             tabs = tabs.child(
                 Self::button(cx, i, name, Edit::Page(i), false)
+                    .role(Role::Tab)
+                    .aria_selected(self.page == i)
                     .flex_1()
                     .bg(rgb(if self.page == i { 0x414151 } else { PANEL }))
                     .text_color(rgb(if self.page == i { TEXT } else { SUB })),
@@ -364,6 +425,21 @@ impl Render for Preferences {
         )
         .size(px(76.));
         div()
+            .id("preferences")
+            .track_focus(&self.focus)
+            .tab_group()
+            .tab_stop(false)
+            .role(Role::Dialog)
+            .aria_label("DePet 偏好设置")
+            .on_key_down(cx.listener(|_, key: &KeyDownEvent, window, cx| {
+                match key.keystroke.key.as_str() {
+                    "escape" => window.remove_window(),
+                    "tab" if key.keystroke.modifiers.shift => window.focus_prev(cx),
+                    "tab" => window.focus_next(cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
             .size_full()
             .bg(rgb(BG))
             .text_color(rgb(TEXT))

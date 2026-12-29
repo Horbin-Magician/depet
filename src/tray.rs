@@ -149,7 +149,7 @@ impl Tray {
                 MF_GRAYED
             };
             if let Some(state) = self.state.get() {
-                let active = if state.mode == Mode::Quiet {
+                let active = if state.mode == Mode::Quiet || !visible {
                     MF_GRAYED
                 } else {
                     MF_STRING

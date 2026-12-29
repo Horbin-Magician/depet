@@ -33,6 +33,20 @@ function Click-Setting([int]$x,[int]$y){
 }
 function Get-Setting {Get-Content $file -Raw | ConvertFrom-Json}
 function Get-Style {[PetInput]::GetWindowLongW($pet,-20)}
+function Send-PreferenceKey([int]$key,[int]$scan){
+    Assert-Setting ([PetInput]::PostMessageW($prefs,0x100,$key,(1+$scan*65536))) 'key down'
+    Assert-Setting ([PetInput]::PostMessageW($prefs,0x101,$key,(-1073741823+$scan*65536))) 'key up'
+    Start-Sleep -Milliseconds 80
+}
+function Open-Preferences {
+    $copy=Start-Process -FilePath $exe -ArgumentList "$options --settings" -WindowStyle Hidden -PassThru
+    try {
+        Assert-Setting ($copy.WaitForExit(2300) -and $copy.ExitCode -eq 0) 'duplicate settings launcher exits'
+    }finally{$copy.Dispose()}
+    Wait-Setting { [PetInput]::Other($proc.Id,$pet,$min,$max) -ne 0 } 'reopen preferences via second launch'
+    $script:prefs=[PetInput]::Other($proc.Id,$pet,$min,$max)
+    Start-Sleep -Milliseconds 300
+}
 function Stop-TestInstance {
     if (!$proc) { return }
     if(!$proc.HasExited -and $pet -ne 0){ [void][PetInput]::PostMessageW($pet,0x10,0,0) }
@@ -57,6 +71,14 @@ try {
     $r=[PetInput]::Client($prefs)
     Assert-Setting (($r.Bottom-$r.Top)/$scale -ge 540) 'display tall enough for UI test'
     Start-Sleep -Milliseconds 470
+    1..3 | ForEach-Object {Send-PreferenceKey 9 15}
+    Send-PreferenceKey 13 28
+    Click-Setting 430 297
+    Wait-Setting { (Get-Setting).activity -eq 3 } 'Tab and Enter select Interaction'
+    Send-PreferenceKey 27 1
+    Wait-Setting { ![PetInput]::IsWindowVisible($prefs) } 'Esc closes preferences'
+    Open-Preferences
+    'PASS: keyboard traversal, activation and close'
     Click-Setting 440 297
     Wait-Setting { $box=[PetInput]::Bounds($pet); [Math]::Abs($box.Right-$box.Left-225*$scale) -le 1 } '125% scale'
     Click-Setting 325 360
@@ -135,13 +157,7 @@ try {
     Assert-Setting ([Math]::Abs($pos.Right-$pos.Left-225*$scale) -le 1) 'restored size'
     Assert-Setting ([PetInput]::WindowFromPoint($center) -eq $pet) 'stationary pet has usable region'
     'PASS: interaction and system tabs, durable settings, stationary restart'
-    $copy=Start-Process -FilePath $exe -ArgumentList "$options --settings" -WindowStyle Hidden -PassThru
-    try {
-        Assert-Setting ($copy.WaitForExit(2300) -and $copy.ExitCode -eq 0) 'duplicate settings launcher exits'
-    }finally{$copy.Dispose()}
-    Wait-Setting { [PetInput]::Other($proc.Id,$pet,$min,$max) -ne 0 } 'reopen preferences via second launch'
-    $prefs=[PetInput]::Other($proc.Id,$pet,$min,$max)
-    Start-Sleep -Milliseconds 300
+    Open-Preferences
     Click-Setting 440 360
     Stop-TestInstance
     Assert-Setting ((Get-Setting).opacity -eq 100) 'last edit persisted on immediate shutdown'

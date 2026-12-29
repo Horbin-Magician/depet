@@ -263,7 +263,7 @@ impl Companion {
                         };
                         let task = cx.open_window(options, move |w, cx| {
                             desktop::show_preferences(w);
-                            cx.new(|_| Preferences::new(owner))
+                            cx.new(|cx| Preferences::new(owner, w, cx))
                         });
                         cx.spawn(async move |this, cx| {
                             let handle = task.await.ok();
