@@ -59,8 +59,16 @@ impl Desktop {
         initial: Option<crate::screen::Placement>,
         settings: depet::config::Settings,
         prop: bool,
+        passive: bool,
     ) -> Self {
         let hwnd = handle(window);
+        let z = if passive {
+            HWND_BOTTOM
+        } else if settings.topmost {
+            HWND_TOPMOST
+        } else {
+            HWND_NOTOPMOST
+        };
         // The HWND is borrowed from this GPUI window on its owning UI thread.
         unsafe {
             let side = (SIDE * window.scale_factor()).round() as i32;
@@ -79,7 +87,7 @@ impl Desktop {
             assert_ne!(
                 SetWindowPos(
                     hwnd,
-                    HWND_TOPMOST,
+                    z,
                     0,
                     0,
                     side,
@@ -90,7 +98,7 @@ impl Desktop {
             );
         }
         let mut desktop = Self {
-            native: Native::install(hwnd, settings, initial.is_none(), prop),
+            native: Native::install(hwnd, settings, initial.is_none(), prop, passive),
             hwnd,
             clip,
             mask: None,
@@ -108,7 +116,7 @@ impl Desktop {
         unsafe {
             SetWindowPos(
                 hwnd,
-                HWND_TOPMOST,
+                z,
                 0,
                 0,
                 0,

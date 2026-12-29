@@ -111,10 +111,14 @@ impl Companion {
             state.drop_at(x, 0., [0.; 2]);
         }
         let initial = (!launch.probe).then(|| screen.place(state.body));
-        let desktop = Desktop::new(window, !launch.raw, initial, settings, false);
-        if launch.diagnostics.is_some() {
-            desktop.native.background();
-        }
+        let desktop = Desktop::new(
+            window,
+            !launch.raw,
+            initial,
+            settings,
+            false,
+            launch.diagnostics.is_some(),
+        );
         if launch.preferences {
             desktop.native.emit(Event::Preferences);
         }

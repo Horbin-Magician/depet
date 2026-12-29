@@ -75,16 +75,22 @@ pub struct Native {
     last_click: Cell<Option<(Instant, [i32; 2])>>,
     rubbing: Cell<Option<(Instant, i32, i32, u8)>>,
     pub probe: bool,
-    background: Cell<bool>,
+    background: bool,
 }
 
 impl Native {
-    pub fn install(hwnd: HWND, settings: Settings, probe: bool, prop: bool) -> Rc<Self> {
+    pub fn install(
+        hwnd: HWND,
+        settings: Settings,
+        probe: bool,
+        prop: bool,
+        background: bool,
+    ) -> Rc<Self> {
         let state = Rc::new(Self {
             hwnd,
             drag: Cell::new(None),
             golden: Cell::new(true),
-            tray: (!prop).then(|| Tray::new(hwnd)),
+            tray: (!prop && !background).then(|| Tray::new(hwnd)),
             overlay: Cell::default(),
             settings: Cell::new(settings),
             visibility: Cell::default(),
@@ -97,7 +103,7 @@ impl Native {
             last_click: Cell::default(),
             rubbing: Cell::default(),
             probe,
-            background: Cell::new(false),
+            background,
         });
         // The subclass owns one strong reference until WM_NCDESTROY.
         let data = Rc::into_raw(state.clone());
@@ -113,7 +119,9 @@ impl Native {
         {
             state.restore_mode();
         }
-        if !probe && !prop {
+        if background {
+            state.set_pass(true);
+        } else if !probe && !prop {
             state.update_menu(false, false);
             state.configure(state.settings.get());
         }
@@ -135,13 +143,6 @@ impl Native {
     pub fn summon(&self) {
         unsafe {
             PostMessageW(self.hwnd, SUMMON, 0, 0);
-        }
-    }
-
-    pub fn background(&self) {
-        self.background.set(true);
-        unsafe {
-            PostMessageW(self.hwnd, APPLY, 1, 0);
         }
     }
 
@@ -290,7 +291,7 @@ impl Native {
     }
 
     fn set_pass(&self, enabled: bool) {
-        let enabled = enabled || self.background.get();
+        let enabled = enabled || self.background;
         let opacity = self.settings.get().opacity;
         unsafe {
             let original = GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32;
@@ -565,7 +566,19 @@ impl Native {
                 }
                 self.set_pass(lp != 0);
                 unsafe {
-                    ShowWindow(self.hwnd, if wp == 0 { SW_HIDE } else { SW_SHOWNOACTIVATE });
+                    if wp != 0 && self.background {
+                        SetWindowPos(
+                            self.hwnd,
+                            HWND_BOTTOM,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        );
+                    } else {
+                        ShowWindow(self.hwnd, if wp == 0 { SW_HIDE } else { SW_SHOWNOACTIVATE });
+                    }
                 }
             }
             APPLY => {
@@ -573,7 +586,7 @@ impl Native {
                     self.cancel();
                 }
                 self.set_pass(wp != 0);
-                let z = if self.background.get() {
+                let z = if self.background {
                     HWND_BOTTOM
                 } else if self.settings.get().topmost {
                     HWND_TOPMOST
