@@ -164,15 +164,16 @@ impl Native {
 
     // WM_MOVE can synchronously enter GPUI. Queue changes after its update
     // and coalesce outstanding placements, giving pointer capture priority.
-    pub fn schedule(&self, p: Placement) {
+    pub fn schedule(&self, p: Placement) -> bool {
         if self.pressed() || (self.pending.get().is_none() && self.position() == Some(p)) {
-            return;
+            return false;
         }
         if self.pending.replace(Some(p)).is_none()
             && unsafe { PostMessageW(self.hwnd, MOVE, 0, 0) } == 0
         {
             self.pending.set(None);
         }
+        self.pending.get().is_some()
     }
 
     pub fn place_now(&self, p: Placement) {
