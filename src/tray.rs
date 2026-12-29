@@ -22,6 +22,7 @@ pub enum Action {
     Sleep,
     Roll,
     Yarn,
+    Audio,
     ToggleVisibility,
     TogglePass,
     Restore,
@@ -34,6 +35,7 @@ pub struct MenuState {
     pub mode: Mode,
     pub asleep: bool,
     pub yarn: bool,
+    pub audio: bool,
 }
 
 pub struct Tray {
@@ -188,6 +190,12 @@ impl Tray {
                         DestroyMenu(modes);
                     }
                 }
+                AppendMenuW(
+                    menu,
+                    active | if state.audio { MF_CHECKED } else { 0 },
+                    14,
+                    w!("互动音效(&S)"),
+                );
                 AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
             }
             AppendMenuW(
@@ -241,6 +249,7 @@ impl Tray {
                 11 => Some(Action::Sleep),
                 12 => Some(Action::Roll),
                 13 => Some(Action::Yarn),
+                14 => Some(Action::Audio),
                 100..=103 => Some(Action::SetMode(Mode::ALL[(id - 100) as usize])),
                 _ => None,
             }

@@ -1,5 +1,6 @@
 //! DePet — an offline, non-activating Windows companion.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
+mod audio;
 mod desktop;
 mod drag;
 mod geometry;
@@ -32,6 +33,7 @@ struct Launch {
 }
 
 struct Companion {
+    voice: audio::Voice,
     overlay: Option<Entity<Overlay>>,
     opening_overlay: bool,
     session: Option<session::Session>,
@@ -87,6 +89,7 @@ impl Companion {
         let now = Instant::now();
         Self {
             session,
+            voice: audio::Voice::default(),
             overlay: None,
             opening_overlay: false,
             rig: rig::Rig::default(),
@@ -184,6 +187,8 @@ impl Companion {
             self.state.drop_at(x, y, [0.; 2]);
         }
         if !native.visible() {
+            self.voice.stop();
+            self.state.sound = None;
             if let Some(layer) = &self.overlay {
                 layer.read(cx).hide();
             }
@@ -200,6 +205,7 @@ impl Companion {
             self.state
                 .tick(if dropped { 0. } else { dt }, &settings, local);
         }
+        self.voice.update(self.state.sound.take(), settings);
         self.rig.update(&self.state, dt.min(0.16));
         native.update_menu(
             self.state.action == Action::Sleep,

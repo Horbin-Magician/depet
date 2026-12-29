@@ -109,6 +109,7 @@ impl Native {
         };
         tray.state.set(Some(tray::MenuState {
             yarn,
+            audio: self.settings.get().audio,
             mode: self.settings.get().mode,
             asleep,
         }));
@@ -245,6 +246,11 @@ impl Native {
         self.cancel();
         unsafe {
             match action {
+                Action::Audio => {
+                    let mut settings = self.settings.get();
+                    settings.audio = !settings.audio;
+                    self.settings.set(settings);
+                }
                 Action::Yarn => self.emit(Event::Yarn),
                 Action::Stroke => self.emit(Event::Stroke),
                 Action::Sleep => self.emit(Event::Sleep),
