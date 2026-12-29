@@ -112,13 +112,31 @@ impl Frame {
                 [[85., 147.], [85., 133.], [93., 133.]],
             ],
         );
+        // A separate low arc keeps the tip rounded and the tail thick as the
+        // cat curls up. Flattening the upright contour pinches it to a point.
+        if r.nap > 0. {
+            let tip = 133. + (r.age * 1.5).sin() * 2.;
+            let tucked = curve(
+                [93., 132.],
+                &[
+                    [[124., 144.], [137., 139.], [144., tip - 4.]],
+                    [[151., tip - 14.], [165., tip - 7.], [157., tip + 4.]],
+                    [[148., 151.], [125., 154.], [93., 148.]],
+                    [[85., 147.], [85., 133.], [93., 132.]],
+                ],
+            );
+            for (point, rest) in tail.iter_mut().zip(tucked) {
+                for (v, target) in point.iter_mut().zip(rest) {
+                    *v += (target - *v) * r.nap;
+                }
+            }
+        }
         // Fold behind the torso on a turn and curl along the floor for sleep.
         let flip = (1. + r.side) * 0.5;
         for [x, y] in &mut tail {
             let t = ((*x - 93.) / 66.).clamp(0., 1.);
             *x += (180. - 2. * *x) * flip;
-            *y += (143. - *y) * 0.83 * r.nap - t * walk * (15. + 6. * r.phase.sin())
-                + t * 25. * r.held;
+            *y += -t * walk * (15. + 6. * r.phase.sin()) + t * 25. * r.held;
         }
         if flip > 0.5 {
             tail.reverse();

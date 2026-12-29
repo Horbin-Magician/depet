@@ -49,6 +49,7 @@ pub struct Pet {
     accumulator: f32,
     idle: f32,
     goal: f32,
+    stay_at: f32,
     resume: f32,
     paw_delay: f32,
     touch_delay: f32,
@@ -83,11 +84,12 @@ impl Pet {
             accumulator: 0.,
             idle: 0.,
             goal: x,
+            stay_at: body.x,
             resume: 0.,
             paw_delay: 0.,
             touch_delay: 0.,
             strokes: 0,
-            greeting: true,
+            greeting: mode == Mode::Free,
             forced_sleep: false,
         }
     }
@@ -96,11 +98,20 @@ impl Pet {
         self.body.x = x;
         self.body.confine(world, 87., 134.);
         self.goal = world.limit(self.goal * world.width / self.world.width.max(1.), 87.);
+        self.stay_at = world.limit(self.stay_at * world.width / self.world.width.max(1.), 87.);
         if let Some(ball) = &mut self.ball {
             ball.x *= world.width / self.world.width.max(1.);
             ball.confine(world, 17., 34.);
         }
         self.world = world;
+    }
+
+    pub fn resting_x(&self) -> f32 {
+        if self.mode == Mode::Stay {
+            self.stay_at
+        } else {
+            self.body.x
+        }
     }
 
     fn start(&mut self, action: Action, duration: f32) {
@@ -123,6 +134,9 @@ impl Pet {
         self.forced_sleep = false;
         self.greeting = false;
         self.resume = 0.;
+        if mode == Mode::Stay {
+            self.stay_at = self.body.x;
+        }
         if mode == Mode::Quiet {
             self.ball = None;
             self.sound = None;
@@ -151,6 +165,7 @@ impl Pet {
         self.body = Body::new(x, y);
         self.body.confine(self.world, 87., 134.);
         self.body.launch(velocity, 1);
+        self.stay_at = self.body.x;
         self.resume = 3.;
         self.idle = 0.;
         self.greeting = false;
@@ -161,7 +176,7 @@ impl Pet {
     pub fn recall(&mut self, x: f32) {
         self.ball = None;
         self.drop_at(x, 105., [0.; 2]);
-        self.greeting = true;
+        self.greeting = self.mode == Mode::Free;
     }
 
     pub fn sleep(&mut self) {
@@ -230,7 +245,13 @@ impl Pet {
     }
 
     pub fn toggle_ball(&mut self) {
-        if self.mode == Mode::Quiet || self.ball.take().is_some() {
+        if self.mode == Mode::Quiet {
+            return;
+        }
+        if self.ball.take().is_some() {
+            if matches!(self.action, Action::Walk | Action::Run) {
+                self.rest();
+            }
             return;
         }
         self.wake();
@@ -330,6 +351,7 @@ impl Pet {
             Action::Held => return,
             Action::Air => {
                 if self.body.step(self.world, false) {
+                    self.stay_at = self.body.x;
                     self.start(Action::Land, 0.23);
                 }
                 return;
@@ -356,7 +378,11 @@ impl Pet {
                 self.rest();
             }
         }
-        if self.action == Action::Watch && self.greeting && self.timer <= 0. {
+        if self.action == Action::Watch
+            && self.greeting
+            && self.mode == Mode::Free
+            && self.timer <= 0.
+        {
             self.greeting = false;
             let dx = if self.body.x < self.world.width / 2. {
                 105.
@@ -380,6 +406,14 @@ impl Pet {
         if self.ball.is_some() {
             self.idle = 0.;
             self.play();
+        } else if self.mode == Mode::Stay && self.body.x != self.stay_at {
+            let d = (self.body.x - self.stay_at).abs();
+            if d < 3. {
+                self.body.x = self.stay_at;
+                self.rest();
+            } else {
+                self.walk_to(self.stay_at, d > 260.);
+            }
         } else if self.mode == Mode::Follow {
             if self.resume <= 0. {
                 if let Some([x, _]) = cursor {
@@ -551,5 +585,37 @@ mod tests {
             400.,
         );
         assert!(p.body.x <= 218. && p.body.y <= 22.);
+    }
+
+    #[test]
+    fn stay_never_takes_the_free_mode_greeting_walk() {
+        let (template, settings) = startup(Mode::Stay);
+        for seed in 0..24 {
+            let mut p = Pet::new(template.world, 510., Mode::Stay, seed);
+            run(&mut p, &settings, 150.);
+            assert_eq!(p.body.x, 510., "after startup, seed {seed}");
+            p.recall(600.);
+            run(&mut p, &settings, 150.);
+            assert_eq!(p.body.x, 600., "after recall, seed {seed}");
+        }
+    }
+
+    #[test]
+    fn stay_returns_home_after_play_and_a_drag_moves_home() {
+        let (mut p, s) = startup(Mode::Stay);
+        run(&mut p, &s, 1.);
+        p.toggle_ball();
+        run(&mut p, &s, 2.);
+        assert!((p.body.x - 500.).abs() > 10.);
+        p.toggle_ball();
+        run(&mut p, &s, 10.);
+        assert!((p.body.x - 500.).abs() < 1.);
+        p.toggle_ball();
+        p.hold();
+        p.drop_at(700., 55., [0., 0.]);
+        run(&mut p, &s, 3.);
+        p.toggle_ball();
+        run(&mut p, &s, 10.);
+        assert!((p.body.x - 700.).abs() < 1.);
     }
 }

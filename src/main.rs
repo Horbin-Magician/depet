@@ -385,12 +385,14 @@ impl Companion {
         }
         if !native.pressed() {
             native.schedule(self.screen.place(self.state.body));
-            settings.location = Some(self.screen.location(self.state.body.x));
+            settings.location = Some(self.screen.location(self.state.resting_x()));
             native.settings.set(settings);
         }
         self.save_if_due(now);
         cx.notify();
-        if self.state.ball.is_some() {
+        // Finish short pose blends at full rate even when the next action
+        // would otherwise select an idle cadence.
+        if self.state.ball.is_some() || self.state.elapsed < 0.2 {
             return Cadence::Motion;
         }
         match self.state.action {
