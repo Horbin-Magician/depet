@@ -12,6 +12,7 @@ mod screen;
 mod session;
 mod startup;
 mod tray;
+mod visibility;
 
 use depet::{
     behavior::{Action, Pet},
@@ -143,6 +144,7 @@ impl Companion {
             self.preferences = None;
         }
         let mut settings = native.settings.get();
+        native.check_fullscreen(now, self.screen);
         let cursor = cursor();
         if now >= self.check_screen && !native.pressed() {
             let anchor = self.screen.location(self.state.body.x);

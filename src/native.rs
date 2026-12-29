@@ -3,13 +3,14 @@
 use crate::tray::{self, Action, Tray};
 use crate::{
     drag::{Drag, Trail},
-    screen::Placement,
+    screen::{Placement, Screen},
+    visibility::{self, Visibility},
 };
 use depet::config::{Mode, Settings};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
@@ -32,6 +33,7 @@ use windows_sys::Win32::{
 };
 
 const APPLY: u32 = WM_APP + 0x35;
+const VISIBILITY: u32 = WM_APP + 0x36;
 const HOTKEY: i32 = 0x2510;
 const DRAG_TIMER: usize = 0xd301;
 const MOVE: u32 = WM_APP + 0x32;
@@ -62,6 +64,8 @@ pub struct Native {
     tray: Option<Tray>,
     overlay: Cell<Option<(bool, bool)>>,
     pub settings: Cell<Settings>,
+    visibility: Cell<Visibility>,
+    next_poll: Cell<Instant>,
     hotkey: Cell<bool>,
     pub issue: Cell<Option<&'static str>>,
     pub events: RefCell<Vec<Event>>,
@@ -81,6 +85,8 @@ impl Native {
             tray: (!prop).then(|| Tray::new(hwnd)),
             overlay: Cell::default(),
             settings: Cell::new(settings),
+            visibility: Cell::default(),
+            next_poll: Cell::new(Instant::now()),
             hotkey: Cell::new(false),
             issue: Cell::new(None),
             events: RefCell::default(),
@@ -191,6 +197,31 @@ impl Native {
 
     pub fn visible(&self) -> bool {
         unsafe { IsWindowVisible(self.hwnd) != 0 }
+    }
+
+    fn transition(&self, update: impl FnOnce(&mut Visibility)) {
+        let mut state = self.visibility.get();
+        let old = state.visible();
+        update(&mut state);
+        self.visibility.set(state);
+        if state.visible() != old {
+            // ShowWindow may synchronously invoke GPUI callbacks. Always change
+            // visibility after leaving a GPUI update and use the latest state.
+            unsafe {
+                PostMessageW(self.hwnd, VISIBILITY, 0, 0);
+            }
+        }
+    }
+
+    pub fn check_fullscreen(&self, now: Instant, screen: Screen) {
+        if now < self.next_poll.get() || self.pressed() {
+            return;
+        }
+        self.next_poll.set(now + Duration::from_millis(105));
+        let enabled =
+            self.settings.get().hide_fullscreen && self.tray.as_ref().is_some_and(Tray::ready);
+        let covered = enabled && visibility::fullscreen(screen);
+        self.transition(|v| v.check(now, enabled, covered));
     }
 
     pub fn pass(&self) -> bool {
@@ -321,17 +352,17 @@ impl Native {
                     settings.select(mode);
                     self.settings.set(settings);
                     self.set_pass(mode == Mode::Quiet);
-                    ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                    self.transition(Visibility::reveal);
                 }
                 Action::ToggleVisibility if self.visible() => {
-                    ShowWindow(self.hwnd, SW_HIDE);
+                    self.transition(Visibility::hide);
                 }
                 Action::TogglePass => {
                     self.restore_mode();
                     let pass =
                         GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT != 0;
                     self.set_pass(!pass);
-                    ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                    self.transition(Visibility::reveal);
                 }
                 Action::Exit => {
                     if let Some(tray) = &self.tray {
@@ -352,7 +383,7 @@ impl Native {
                     } else if action == Action::Restore {
                         self.emit(Event::Restore);
                     }
-                    ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                    self.transition(Visibility::reveal);
                 }
             }
         }
@@ -500,6 +531,13 @@ impl Native {
 
     fn handle(&self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         match msg {
+            VISIBILITY => unsafe {
+                let visible = self.visibility.get().visible();
+                if !visible {
+                    self.cancel();
+                }
+                ShowWindow(self.hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
+            },
             OVERLAY if self.tray.is_none() => {
                 if wp == 0 || lp != 0 {
                     self.cancel();
@@ -568,6 +606,22 @@ impl Native {
             WM_TIMER if wp == DRAG_TIMER => self.update(false),
             WM_MOUSEMOVE if self.drag.get().is_some() => self.update(false),
             _ => {
+                if !self.probe && self.tray.is_some() {
+                    match (msg, wp as u32) {
+                        (WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK) => {
+                            self.transition(|v| v.lock(true))
+                        }
+                        (WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK) => {
+                            self.transition(|v| v.lock(false))
+                        }
+                        (WM_POWERBROADCAST, PBT_APMSUSPEND) => self.transition(|v| v.suspend(true)),
+                        (
+                            WM_POWERBROADCAST,
+                            PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND | PBT_APMRESUMECRITICAL,
+                        ) => self.transition(|v| v.suspend(false)),
+                        _ => {}
+                    }
+                }
                 // Three deliberate direction changes over the head produce a purr.
                 if msg == WM_MOUSEMOVE
                     && !self.probe
