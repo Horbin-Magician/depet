@@ -1,20 +1,40 @@
-# Verify every artifact and launch only a ZIP built locally by package.ps1.
-param([switch]$AllowWindow)
+﻿# Verify a local build, or check a trusted release on a PC without Cargo.
+# In archive mode use the SHA-256 from the release record, not from the ZIP.
+[CmdletBinding(DefaultParameterSetName='Build')]
+param(
+    [Parameter(Mandatory,ParameterSetName='Archive')][string]$Archive,
+    [Parameter(Mandatory,ParameterSetName='Archive')][ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$ExpectedSha256,
+    [switch]$AllowWindow
+)
 $ErrorActionPreference='Stop'
+$standalone=$PSCmdlet.ParameterSetName -eq 'Archive'
+if($standalone){$zip=(Resolve-Path -LiteralPath $Archive).Path}
 Push-Location "$PSScriptRoot/.."
 try{
-    $meta=cargo metadata --no-deps --offline --locked --format-version 1|ConvertFrom-Json
-    $version=($meta.packages|Where-Object name -eq 'depet').version
-    $name="DePet-$version-windows-x64"
-    $zip=(Resolve-Path -LiteralPath "dist/$name.zip").Path
-    $sum=Get-Content -LiteralPath "$zip.sha256" -Raw
-    if($sum.Trim() -ne ((Get-FileHash -LiteralPath $zip).Hash+"  $name.zip")) {throw 'Archive digest mismatch'}
-    $dir=(New-Item -ItemType Directory -Path (Join-Path $meta.target_directory ("便携包 验证 "+[guid]::NewGuid().ToString('N')))).FullName
+    if($standalone){
+        if((Get-FileHash -LiteralPath $zip).Hash -ne $ExpectedSha256){throw 'Archive digest mismatch'}
+        $name=[IO.Path]::GetFileNameWithoutExtension($zip)
+        if($name -notmatch '^DePet-(\d+\.\d+\.\d+)-windows-x64$'){throw 'Keep the original archive name'}
+        $version=$Matches[1]
+        $parent=[IO.Path]::GetTempPath()
+    } else {
+        $meta=cargo metadata --no-deps --offline --locked --format-version 1|ConvertFrom-Json
+        if($LASTEXITCODE){throw 'Cannot locate local build'}
+        $version=($meta.packages|Where-Object name -eq 'depet').version
+        $name="DePet-$version-windows-x64"
+        $zip=(Resolve-Path -LiteralPath "dist/$name.zip").Path
+        $sum=Get-Content -LiteralPath "$zip.sha256" -Raw
+        if($sum.Trim() -ne ((Get-FileHash -LiteralPath $zip).Hash+"  $name.zip")) {throw 'Archive digest mismatch'}
+        $parent=$meta.target_directory
+    }
+    if($PSVersionTable.PSEdition -eq 'Desktop'){Add-Type -AssemblyName System.IO.Compression.FileSystem}
+    $dir=(New-Item -ItemType Directory -Path (Join-Path $parent ("便携包 验证 "+[guid]::NewGuid().ToString('N')))).FullName
     [IO.Compression.ZipFile]::ExtractToDirectory($zip,$dir)
     $root=Join-Path $dir $name
+    if(@(Get-ChildItem -LiteralPath $dir -Force).Count -ne 1){throw 'Unexpected archive layout'}
     $expected=@('DePet.exe','README.zh-CN.txt','RUST-NOTICES.html','THIRD_PARTY_NOTICES.txt')
     function Test-Contents {
-        $items=@(Get-ChildItem -LiteralPath $root -File -Recurse)
+        $items=@(Get-ChildItem -LiteralPath $root -Force)
         if($items.Count -ne $expected.Count+1){throw 'Incorrect file count'}
         $hashes=Get-Content -LiteralPath "$root/SHA256SUMS.txt"
         if ($hashes.Count -ne $expected.Count){throw 'Incorrect checksum manifest'}
@@ -25,8 +45,10 @@ try{
     }
     Test-Contents
     $exe=Join-Path $root 'DePet.exe'
-    $built=Join-Path $meta.target_directory 'x86_64-pc-windows-msvc/release/depet.exe'
-    if((Get-FileHash $exe).Hash -ne (Get-FileHash $built).Hash){throw 'Executable differs from local build'}
+    if(!$standalone){
+        $built=Join-Path $parent 'x86_64-pc-windows-msvc/release/depet.exe'
+        if((Get-FileHash -LiteralPath $exe).Hash -ne (Get-FileHash -LiteralPath $built).Hash){throw 'Executable differs from local build'}
+    }
     if ((Get-Item $exe).VersionInfo.ProductVersion -ne $version){throw 'Version mismatch'}
     "PASS: ZIP, SHA256, contents, binary and version"
     if($AllowWindow) {
@@ -37,13 +59,13 @@ try{
         $options.WindowStyle='Hidden'
         $options.UseShellExecute=$false
         $options.WorkingDirectory=$root
-        $options.Environment['LOCALAPPDATA']=Join-Path $dir '新的用户目录'
-        $options.Environment['PATH']="$env:SystemRoot\System32;$env:SystemRoot"
+        $options.EnvironmentVariables['LOCALAPPDATA']=Join-Path $dir '新的用户目录'
+        $options.EnvironmentVariables['PATH']="$env:SystemRoot\System32;$env:SystemRoot"
         $before=[PetInput]::GetForegroundWindow()
         $app=[Diagnostics.Process]::Start($options)
         $pet=[IntPtr]::Zero
         try{
-            $settings=Join-Path $options.Environment['LOCALAPPDATA'] 'DePet/settings.json'
+            $settings=Join-Path $options.EnvironmentVariables['LOCALAPPDATA'] 'DePet/settings.json'
             for ($i=0; $i -lt 70; $i++){
                 if($app.HasExited){throw "Default startup failed ($($app.ExitCode))"}
                 $pet=[PetInput]::Find($app.Id)
@@ -71,7 +93,7 @@ try{
             $app.Dispose()
         }
         'PASS: first launch with minimal PATH, default settings, focus and notification icon'
-        & "$PSScriptRoot/preferences.ps1" -Executable $exe
+        if(!$standalone){& "$PSScriptRoot/preferences.ps1" -Executable $exe}
         Test-Contents
         'PASS: clean launch and shutdown from an extracted path containing spaces and Unicode'
     }

@@ -36,6 +36,7 @@
 | 启动项与快捷键 | 独立的易失注册表测试项。短暂注册同一快捷键制造冲突，随后释放并向测试程序发送 WM_HOTKEY | 新增、幂等写入、移除和同名保护通过。快捷键冲突提示、注册、召回和注销通过 |
 | 音效 | 检查嵌入的 PCM 头、静音样本和非零样本，验证合成音振幅与 WinMM 静音播放路径 | 默认不开声音，隐藏和勿扰会停止音效，未改系统音量 |
 | 便携运行 | 从带中文和空格的目录启动解压版。用独立 LOCALAPPDATA，子进程 PATH 只保留 Windows 与 System32 | 首次启动和默认配置、图标、设置保存、重启与退出通过，解压目录未新增或修改文件 |
+| 独立验收脚本 | 使用 Windows PowerShell 5.1，单独复制测试脚本、Win32 绑定和 ZIP，移除测试进程 PATH 中的开发工具 | 无需 Cargo 即可核验并启动。传入错误校验值时在解压前拒绝执行 |
 | 配置容错 | 写入旧版本、损坏、超大、被独占及更高版本的测试配置 | 旧配置补齐默认值，损坏文件保留备份。无法安全覆盖的文件保持原样 |
 
 轮廓测试只在同一台机器上调整独立探针窗口尺寸。每次截取前后都会检查原生区域是否相同，跳过跨帧的样本。以测试底色与像素之间任一 RGB 通道相差至少 6 为可见条件，计算命中区域与可见像素的双向邻域。该结果不能排除短于采样周期的闪动。首屏实机记录见 [浅色](intro-light.gif) 和 [深色](intro-dark.gif)，每段 91 帧、20 FPS，录制频率独立于程序绘制频率。
@@ -97,6 +98,17 @@ pwsh -NoProfile -File scripts/interaction.ps1 -Executable $exe -AllowMouse -Live
 pwsh -NoProfile -File scripts/performance.ps1 -Executable $exe
 pwsh -NoProfile -File scripts/performance.ps1 -Executable $exe -Scenario mixed -Warmup 60 -Seconds 28800 -Interval 60
 ~~~
+
+### 在没有 Rust 开发环境的机器上验收
+
+把原名 ZIP、[test-package.ps1](../scripts/test-package.ps1) 和 [PetInput.cs](../scripts/PetInput.cs) 放进同一个文件夹。从可信的验收记录取对应版本的 ZIP 校验值，在该目录的 PowerShell 中运行。下面的哈希只适用于本次生成的 ZIP。
+
+~~~powershell
+$sha = '6976f49cc816a2e9a49d26c1e616d894f44ecd1fcb3034b7dfef2084d58d4edc'
+.\test-package.ps1 -Archive .\DePet-0.1.0-windows-x64.zip -ExpectedSha256 $sha -AllowWindow
+~~~
+
+独立模式支持 Windows PowerShell 5.1 或 PowerShell 7。省略 `-AllowWindow` 可只验证文件和版本。加上此参数会在临时目录中解压、使用独立的用户配置启动桌宠，检查前台窗口、托盘、首次设置、退出和解压目录完整性。请在空闲且未全屏的桌面运行。按本机策略执行受信任的本地脚本。本次 5.1 测试只对测试子进程使用了 RemoteSigned，未修改用户或系统的执行策略。
 
 ## 仍需独立环境复核
 
