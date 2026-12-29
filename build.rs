@@ -10,8 +10,7 @@ use windows::{
     core::{PCSTR, s},
 };
 
-fn compile_shader(out: &Path, name: &str, entry: PCSTR, profile: PCSTR) {
-    let source = include_bytes!("src/model/lighting.hlsl");
+fn compile_shader(out: &Path, source: &[u8], name: &str, entry: PCSTR, profile: PCSTR) {
     let mut program = None;
     let mut log = None;
     let bytes = |blob: &ID3DBlob| unsafe {
@@ -49,8 +48,14 @@ fn main() {
     println!("cargo:rerun-if-changed=Cargo.toml");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     println!("cargo:rerun-if-changed=src/model/lighting.hlsl");
-    compile_shader(&out, "pet.vs", s!("projection"), s!("vs_5_0"));
-    compile_shader(&out, "pet.ps", s!("shade"), s!("ps_5_0"));
+    println!("cargo:rerun-if-changed=src/model/cat.hlsl");
+    let cat = include_bytes!("src/model/cat.hlsl");
+    let props = include_bytes!("src/model/lighting.hlsl");
+    // Match the original Windows shader entry points, profiles and compiler flags.
+    compile_shader(&out, cat, "cat.vs", s!("vs"), s!("vs_4_0"));
+    compile_shader(&out, cat, "cat.ps", s!("fs"), s!("ps_4_0"));
+    compile_shader(&out, props, "props.vs", s!("projection"), s!("vs_5_0"));
+    compile_shader(&out, props, "props.ps", s!("shade"), s!("ps_5_0"));
     // Generated from the same 3D head as the desktop pet by examples/studio.rs.
     // The build itself needs no interactive display or GPU.
     fs::write(out.join("depet.ico"), include_bytes!("assets/depet.ico")).unwrap();

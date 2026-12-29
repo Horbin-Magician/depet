@@ -1,0 +1,12 @@
+# Midnight
+
+本目录的 `cat.hlsl` 来自用户提供的 Cat Cursor 源码，作者为 [brocketdesign](https://github.com/brocketdesign/cat-cursor)，本地副本的提交为 `320436985a25f86e9e4518ab54f4dce4d7f83117`。以 Windows 版本作为基准。
+
+| 原文件 | 在 DePet 中的用途 |
+| --- | --- |
+| [cat.hlsl](https://github.com/brocketdesign/cat-cursor/blob/320436985a25f86e9e4518ab54f4dce4d7f83117/windows/cat.hlsl) | 原文件直接编译。两组常量缓冲区与着色器布局对应 |
+| Style.cs、Rig.cs、Maths.cs | 默认角色颜色、体型、关节构造、头部坐标系与投影 |
+| Pose.cs、Follower.cs | 关节目标、弹簧、转向、动作节奏和表情，适配桌宠行为机 |
+| Renderer.cs、Still.cs、Studio.cs | 着色器入口、头像与缩略图的取景方式 |
+
+源目录仅用于读取。打包后的程序可离线运行，运行时不加载外部 C# 项目。所提供的版本未附明确的授权文件，当前交付仅在本地使用，未对外发布。

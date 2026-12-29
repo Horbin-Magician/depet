@@ -9,8 +9,8 @@ use windows::{
     core::{Error, Result, s},
 };
 
-const VERTEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pet.vs"));
-const PIXEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pet.ps"));
+const VERTEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/props.vs"));
+const PIXEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/props.ps"));
 const COLOR: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 const DEPTH: DXGI_FORMAT = DXGI_FORMAT_D24_UNORM_S8_UINT;
 const MAX_VERTICES: usize = 32768;
