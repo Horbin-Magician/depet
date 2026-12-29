@@ -43,6 +43,7 @@ const SUMMON: u32 = WM_APP + 0x33;
 #[derive(Clone, Copy)]
 pub enum Event {
     Release {
+        cursor: [i32; 2],
         anchor: [i32; 2],
         velocity: [f32; 2],
     },
@@ -418,6 +419,7 @@ impl Native {
             self.drag.set(Some(Drag::new(
                 [press.x, press.y],
                 [rect.left, rect.top],
+                rect.right - rect.left,
                 self.dpi_scale(),
             )));
             self.trail
@@ -462,7 +464,15 @@ impl Native {
             let cursor = [point.x, point.y];
             let now = Instant::now();
             self.trail.borrow_mut().add(now, cursor);
-            let target = drag.target(cursor, self.dpi_scale());
+            // Use the monitor under the grab point even while the majority
+            // of the window is still on another DPI. The grab is normalized
+            // to its original size, so repeated crossings cannot drift.
+            let side = if self.tray.is_some() && !self.probe {
+                Screen::resolve(cursor, self.settings.get().zoom).map_or(drag.side, Screen::side)
+            } else {
+                drag.side
+            };
+            let target = drag.target(cursor, side);
             self.drag.set(Some(drag));
             if released {
                 let velocity = self.trail.borrow().velocity();
@@ -487,10 +497,9 @@ impl Native {
                     && !self.probe
                 {
                     self.last_click.set(None);
-                    let scale = self
-                        .position()
-                        .map_or(1., |p| p.side as f32 / crate::geometry::SIDE);
+                    let scale = side as f32 / crate::geometry::SIDE;
                     self.emit(Event::Release {
+                        cursor,
                         anchor: [
                             x + (90. * scale).round() as i32,
                             y + (crate::screen::FOOT * scale).round() as i32,
@@ -514,15 +523,16 @@ impl Native {
                 } else {
                     [x, y]
                 };
-                if (rect.left, rect.top) != (x, y) {
+                let resize = rect.right - rect.left != side;
+                if (rect.left, rect.top) != (x, y) || resize {
                     SetWindowPos(
                         self.hwnd,
                         std::ptr::null_mut(),
                         x,
                         y,
-                        0,
-                        0,
-                        SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+                        side,
+                        side,
+                        SWP_NOACTIVATE | SWP_NOZORDER | if resize { 0 } else { SWP_NOSIZE },
                     );
                 }
             }

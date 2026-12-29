@@ -95,7 +95,7 @@ impl Pet {
     pub fn resize(&mut self, world: World, x: f32) {
         self.body.x = x;
         self.body.confine(world, 87., 134.);
-        self.goal = world.limit(self.goal, 87.);
+        self.goal = world.limit(self.goal * world.width / self.world.width.max(1.), 87.);
         if let Some(ball) = &mut self.ball {
             ball.x *= world.width / self.world.width.max(1.);
             ball.confine(world, 17., 34.);

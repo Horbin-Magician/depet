@@ -70,10 +70,7 @@ impl Companion {
         let screen = Screen::resolve(settings.location.unwrap_or([0, 0]), settings.zoom)
             .expect("primary work area");
         let world = screen.world();
-        let x = settings
-            .location
-            .filter(|&at| screen.contains(at))
-            .map_or(world.width * 0.74, |at| screen.local(at)[0]);
+        let x = screen.start_x(settings.location);
         let mut state = Pet::new(world, x, settings.mode, rand::random());
         if settings.location.is_some() {
             state.drop_at(x, 0., [0.; 2]);
@@ -166,7 +163,12 @@ impl Companion {
                     } else if !self.opening_prefs {
                         self.opening_prefs = true;
                         let owner = native.clone();
-                        let bounds = Bounds::centered(None, size(px(496.), px(620.)), cx);
+                        let available = cx.primary_display().map(|d| d.visible_bounds().size);
+                        let width =
+                            available.map_or(496., |a| (a.width.as_f32() - 16.).clamp(410., 496.));
+                        let height =
+                            available.map_or(620., |a| (a.height.as_f32() - 48.).clamp(320., 620.));
+                        let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
                         let options = WindowOptions {
                             window_bounds: Some(WindowBounds::Windowed(bounds)),
                             titlebar: Some(TitlebarOptions {
@@ -211,8 +213,12 @@ impl Companion {
                         self.state.recall(screen.world().width * 0.5);
                     }
                 }
-                Event::Release { anchor, velocity } => {
-                    if let Some(screen) = Screen::resolve(cursor.unwrap_or(anchor), settings.zoom) {
+                Event::Release {
+                    cursor,
+                    anchor,
+                    velocity,
+                } => {
+                    if let Some(screen) = Screen::resolve(cursor, settings.zoom) {
                         self.screen = screen;
                         let [x, y] = screen.local(anchor);
                         self.state.resize(screen.world(), x);

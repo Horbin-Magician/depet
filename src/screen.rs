@@ -63,6 +63,10 @@ impl Screen {
         }
     }
 
+    pub fn side(self) -> i32 {
+        (SIDE * self.scale).round() as i32
+    }
+
     pub fn contains(self, p: [i32; 2]) -> bool {
         let [l, t, r, b] = self.work;
         p[0] >= l && p[0] < r && p[1] >= t && p[1] < b
@@ -70,9 +74,17 @@ impl Screen {
 
     pub fn local(self, p: [i32; 2]) -> [f32; 2] {
         [
-            (p[0] - self.work[0]) as f32 / self.scale,
-            (self.work[3] - p[1]) as f32 / self.scale,
+            p[0].saturating_sub(self.work[0]) as f32 / self.scale,
+            self.work[3].saturating_sub(p[1]) as f32 / self.scale,
         ]
+    }
+
+    pub fn start_x(self, saved: Option<[i32; 2]>) -> f32 {
+        let world = self.world();
+        let x = saved
+            .filter(|&at| self.contains(at))
+            .map_or(world.width * 0.74, |at| self.local(at)[0]);
+        world.limit(x, 87.)
     }
 
     pub fn location(self, x: f32) -> [i32; 2] {
@@ -86,7 +98,7 @@ impl Screen {
         Placement {
             x: self.work[0] + ((b.x - SIDE * 0.5) * self.scale).round() as i32,
             y: self.work[3] - ((b.y + FOOT) * self.scale).round() as i32,
-            side: (SIDE * self.scale).round() as i32,
+            side: self.side(),
         }
     }
 }
@@ -129,5 +141,54 @@ mod tests {
         );
         assert!(s.world().height >= FOOT - 0.01);
         assert!(s.world().width >= SIDE - 0.01);
+    }
+
+    #[test]
+    fn restore_survives_unplug_portrait_and_all_taskbar_edges() {
+        let saved = [-1440, 777];
+        let layouts = [
+            RECT {
+                left: 48,
+                top: -200,
+                right: 1080,
+                bottom: 1720,
+            },
+            RECT {
+                left: 0,
+                top: -152,
+                right: 1080,
+                bottom: 1720,
+            },
+            RECT {
+                left: 0,
+                top: -200,
+                right: 1032,
+                bottom: 1720,
+            },
+            RECT {
+                left: 0,
+                top: -200,
+                right: 1080,
+                bottom: 1672,
+            },
+        ];
+        for r in layouts {
+            for dpi in [96, 120, 144, 192] {
+                let s = Screen::from_rect(r, 175, dpi);
+                for old in [
+                    None,
+                    Some(saved),
+                    Some([i32::MIN, i32::MAX]),
+                    Some([r.left, r.bottom - 1]),
+                ] {
+                    let x = s.start_x(old);
+                    let p = s.place(Body::new(x, 0.));
+                    assert!(s.contains(s.location(x)));
+                    assert_eq!(p.y + (FOOT * s.scale).round() as i32, r.bottom);
+                    assert!(p.y >= r.top);
+                    assert!((s.start_x(Some(s.location(x))) - x).abs() <= 1.);
+                }
+            }
+        }
     }
 }

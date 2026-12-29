@@ -40,7 +40,9 @@ impl Overlay {
         for event in std::mem::take(&mut *native.events.borrow_mut()) {
             if let Some(ball) = pet.ball {
                 match event {
-                    Event::Release { anchor, velocity } => {
+                    Event::Release {
+                        anchor, velocity, ..
+                    } => {
                         let [x, y] = screen.local(anchor);
                         pet.throw_ball(x, (y - 5.).max(0.), velocity.map(|v| v / screen.scale));
                     }
