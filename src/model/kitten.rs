@@ -6,6 +6,20 @@ use std::f32::consts::{PI, TAU};
 const FACE: Vec3 = vec3(38., 32.5, 33.);
 
 impl Model {
+    /// Square head-only model used to generate the embedded Windows icon.
+    pub fn portrait(&mut self) {
+        self.mesh.clear();
+        self.params = super::Params {
+            placement: [0., -16., 2.04, 4.4],
+            eyes: [0., 0., 1., 0.],
+            head: [0., 0., 0., 34.],
+            ..Default::default()
+        };
+        let head = Joint::new(Vec3::ZERO, Quat::from_rotation_x(0.06));
+        self.mesh.oval(head, FACE, Surface::Head, 28);
+        self.face(head, &Rig::default());
+    }
+
     pub(super) fn build_kitten(&mut self, r: &Rig, orbit: f32) {
         let w = r.walking;
         let sleep = r.nap;
@@ -271,7 +285,10 @@ impl Model {
                 ],
                 t,
             );
-            let mut p = rest.lerp(moving, w).lerp(tuck, nap).lerp(dangling, hang);
+            let mut p = rest
+                .lerp(moving, w + (1. - w) * r.bat)
+                .lerp(tuck, nap)
+                .lerp(dangling, hang);
             let offset = (r.age * 2.7 - t * 3.8).sin() * t * t * (1. - nap * 0.87);
             p.x += offset * (4. + w * 10.);
             p.z += offset * 8.;

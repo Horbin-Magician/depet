@@ -88,7 +88,8 @@ float4 shade(Pixel p): SV_Target {
     coat+=float3(0.066,0.067,0.11)*rim+float3(0.052,0.048,0.081)*pow(bounce,6.);
     float3 color=coat;
     if (id==4) {
-        float inside=fillDistance(max(abs(u.x)-0.82+0.48*u.y,u.y-0.84));
+        float width=(0.82-0.48*u.y)*smoothstep(0.,0.155,0.865-u.y);
+        float inside=fillDistance(max(abs(u.x)-width,u.y-0.865));
         inside*=smoothstep(0.35,0.56,u.y)*smoothstep(0.05,0.5,u.z);
         color=lerp(coat,lerp(float3(0.20,0.11,0.20),float3(0.64,0.33,0.43),u.y)*(.65+.48*light),inside);
     }

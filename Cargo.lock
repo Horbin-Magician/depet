@@ -845,7 +845,6 @@ dependencies = [
  "image",
  "rand 0.9.5",
  "raw-window-handle",
- "resvg",
  "serde",
  "serde_json",
  "windows 0.62.2",
