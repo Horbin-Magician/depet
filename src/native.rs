@@ -5,7 +5,7 @@ use crate::{
     drag::{Drag, Trail},
     screen::Placement,
 };
-use depet::config::Settings;
+use depet::config::{Mode, Settings};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -32,6 +32,7 @@ use windows_sys::Win32::{
 
 const DRAG_TIMER: usize = 0xd301;
 const MOVE: u32 = WM_APP + 0x32;
+const SUMMON: u32 = WM_APP + 0x33;
 
 #[derive(Clone, Copy)]
 pub enum Event {
@@ -43,6 +44,9 @@ pub enum Event {
     Jump,
     Recall,
     Restore,
+    Stroke,
+    Roll,
+    Sleep,
 }
 
 pub struct Native {
@@ -55,6 +59,7 @@ pub struct Native {
     pending: Cell<Option<Placement>>,
     trail: RefCell<Trail>,
     last_click: Cell<Option<(Instant, [i32; 2])>>,
+    rubbing: Cell<Option<(Instant, i32, i32, u8)>>,
     pub probe: bool,
 }
 
@@ -70,6 +75,7 @@ impl Native {
             pending: Cell::default(),
             trail: RefCell::default(),
             last_click: Cell::default(),
+            rubbing: Cell::default(),
             probe,
         });
         // The subclass owns one strong reference until WM_NCDESTROY.
@@ -84,7 +90,24 @@ impl Native {
         if !state.tray.register() {
             state.restore_mode();
         }
+        if !probe {
+            state.update_menu(false);
+            state.set_pass(state.settings.get().mode == Mode::Quiet);
+        }
         state
+    }
+
+    pub fn update_menu(&self, asleep: bool) {
+        self.tray.state.set(Some(tray::MenuState {
+            mode: self.settings.get().mode,
+            asleep,
+        }));
+    }
+
+    pub fn summon(&self) {
+        unsafe {
+            PostMessageW(self.hwnd, SUMMON, 0, 0);
+        }
     }
 
     pub fn emit(&self, event: Event) {
@@ -197,6 +220,19 @@ impl Native {
         self.cancel();
         unsafe {
             match action {
+                Action::Stroke => self.emit(Event::Stroke),
+                Action::Sleep => self.emit(Event::Sleep),
+                Action::Roll => self.emit(Event::Roll),
+                Action::SetMode(mode) => {
+                    if mode == Mode::Quiet && !self.tray.ready() {
+                        return;
+                    }
+                    let mut settings = self.settings.get();
+                    settings.select(mode);
+                    self.settings.set(settings);
+                    self.set_pass(mode == Mode::Quiet);
+                    ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                }
                 Action::ToggleVisibility if self.visible() => {
                     ShowWindow(self.hwnd, SW_HIDE);
                 }
@@ -372,6 +408,7 @@ impl Native {
 
     fn handle(&self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         match msg {
+            SUMMON => self.act(Action::Recall),
             MOVE => {
                 if let Some(p) = self.pending.take() {
                     self.place_now(p);
@@ -403,6 +440,28 @@ impl Native {
             WM_TIMER if wp == DRAG_TIMER => self.update(false),
             WM_MOUSEMOVE if self.drag.get().is_some() => self.update(false),
             _ => {
+                // Three deliberate direction changes over the head produce a purr.
+                if msg == WM_MOUSEMOVE
+                    && !self.probe
+                    && let Some([x, _]) = crate::screen::cursor()
+                {
+                    let now = Instant::now();
+                    let (at, anchor, sign, n) = self.rubbing.get().unwrap_or((now, x, 0, 0));
+                    if now.duration_since(at).as_millis() > 750 || self.rubbing.get().is_none() {
+                        self.rubbing.set(Some((now, x, 0, 0)));
+                    } else if (x - anchor).unsigned_abs() as f32 > 14. * self.dpi_scale() {
+                        let dir = (x - anchor).signum();
+                        let changes = n + u8::from(sign != 0 && sign != dir);
+                        if changes >= 3 {
+                            self.emit(Event::Stroke);
+                            self.rubbing.set(None);
+                        } else {
+                            self.rubbing.set(Some((now, x, dir, changes)));
+                        }
+                    }
+                } else if msg == windows_sys::Win32::UI::Controls::WM_MOUSELEAVE {
+                    self.rubbing.set(None);
+                }
                 if msg == WM_DESTROY {
                     self.tray.remove();
                 }

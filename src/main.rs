@@ -6,6 +6,7 @@ mod geometry;
 mod native;
 mod rig;
 mod screen;
+mod session;
 mod tray;
 
 use depet::{
@@ -29,6 +30,7 @@ struct Launch {
 }
 
 struct Companion {
+    session: Option<session::Session>,
     rig: rig::Rig,
     state: Pet,
     last: Instant,
@@ -40,7 +42,12 @@ struct Companion {
 }
 
 impl Companion {
-    fn new(window: &Window, launch: Launch, cx: &mut Context<Self>) -> Self {
+    fn new(
+        window: &Window,
+        launch: Launch,
+        session: Option<session::Session>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (store, settings) = if launch.probe {
             (None, Settings::default())
         } else {
@@ -75,6 +82,7 @@ impl Companion {
         .detach();
         let now = Instant::now();
         Self {
+            session,
             rig: rig::Rig::default(),
             state,
             last: now,
@@ -91,6 +99,13 @@ impl Companion {
         let dt = now.duration_since(self.last).as_secs_f32();
         self.last = now;
         let native = &self.desktop.native;
+        if self
+            .session
+            .as_ref()
+            .is_some_and(session::Session::requested)
+        {
+            native.summon();
+        }
         let events = std::mem::take(&mut *native.events.borrow_mut());
         if native.probe {
             if !native.visible() {
@@ -119,6 +134,15 @@ impl Companion {
         for event in events {
             match event {
                 Event::Tap => self.state.touch(false),
+                Event::Stroke => self.state.touch(true),
+                Event::Roll => self.state.roll(),
+                Event::Sleep => {
+                    if self.state.action == Action::Sleep {
+                        self.state.wake();
+                    } else {
+                        self.state.sleep();
+                    }
+                }
                 Event::Jump => self.state.jump(),
                 Event::Restore => self.state.wake(),
                 Event::Recall => {
@@ -163,6 +187,7 @@ impl Companion {
                 .tick(if dropped { 0. } else { dt }, &settings, local);
         }
         self.rig.update(&self.state, dt.min(0.16));
+        native.update_menu(self.state.action == Action::Sleep);
         if !native.pressed() {
             native.schedule(self.screen.place(self.state.body));
             settings.location = Some(self.screen.location(self.state.body.x));
@@ -250,6 +275,14 @@ fn main() {
             .map(|v| PathBuf::from(&v[1]))
             .unwrap_or_else(config::directory),
     };
+    let session = if launch.probe {
+        None
+    } else {
+        let Some(instance) = session::Session::start(&launch.dir) else {
+            return;
+        };
+        Some(instance)
+    };
     gpui_platform::application().run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let bounds = Bounds::centered(None, size(px(SIDE), px(SIDE)), cx);
@@ -264,7 +297,7 @@ fn main() {
                 window_background: WindowBackgroundAppearance::Transparent,
                 ..Default::default()
             },
-            move |window, cx| cx.new(|cx| Companion::new(window, launch, cx)),
+            move |window, cx| cx.new(|cx| Companion::new(window, launch, session, cx)),
         )
         .detach_and_log_err(cx);
     });

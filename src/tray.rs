@@ -1,4 +1,5 @@
 //! Shell notification icon and one native menu shared with the pet.
+use depet::config::Mode;
 use std::{cell::Cell, ptr};
 use windows_sys::{
     Win32::{
@@ -16,6 +17,10 @@ const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
+    SetMode(Mode),
+    Stroke,
+    Sleep,
+    Roll,
     ToggleVisibility,
     TogglePass,
     Restore,
@@ -23,11 +28,18 @@ pub enum Action {
     Exit,
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct MenuState {
+    pub mode: Mode,
+    pub asleep: bool,
+}
+
 pub struct Tray {
     info: NOTIFYICONDATAW,
     present: Cell<bool>,
     menu_open: Cell<bool>,
     pub taskbar_created: u32,
+    pub state: Cell<Option<MenuState>>,
 }
 
 impl Tray {
@@ -56,6 +68,7 @@ impl Tray {
             present: Cell::new(false),
             menu_open: Cell::new(false),
             taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
+            state: Cell::new(None),
         }
     }
 
@@ -86,6 +99,10 @@ impl Tray {
                 Shell_NotifyIconW(NIM_DELETE, &self.info);
             }
         }
+    }
+
+    pub fn ready(&self) -> bool {
+        self.present.get()
     }
 
     pub fn callback(&self, event: isize) -> Option<Action> {
@@ -126,6 +143,41 @@ impl Tray {
             } else {
                 MF_GRAYED
             };
+            if let Some(state) = self.state.get() {
+                let active = if state.mode == Mode::Quiet {
+                    MF_GRAYED
+                } else {
+                    MF_STRING
+                };
+                AppendMenuW(menu, active, 10, w!("摸摸它(&M)"));
+                AppendMenuW(
+                    menu,
+                    active,
+                    11,
+                    if state.asleep {
+                        w!("叫醒它(&W)")
+                    } else {
+                        w!("睡一会儿(&W)")
+                    },
+                );
+                AppendMenuW(menu, active, 12, w!("打个滚(&B)"));
+                AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
+                let modes = CreatePopupMenu();
+                if !modes.is_null() {
+                    for (i, mode) in Mode::ALL.into_iter().enumerate() {
+                        let label: Vec<_> = mode.label().encode_utf16().chain([0]).collect();
+                        let mut flags = if mode == state.mode { MF_CHECKED } else { 0 };
+                        if mode == Mode::Quiet {
+                            flags |= available;
+                        }
+                        AppendMenuW(modes, flags, 100 + i, label.as_ptr());
+                    }
+                    if AppendMenuW(menu, MF_POPUP, modes as usize, w!("活动模式(&A)")) == 0 {
+                        DestroyMenu(modes);
+                    }
+                }
+                AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
+            }
             AppendMenuW(
                 menu,
                 available,
@@ -173,6 +225,10 @@ impl Tray {
                 2 if self.present.get() => Some(Action::TogglePass),
                 3 => Some(Action::Recall),
                 4 => Some(Action::Exit),
+                10 => Some(Action::Stroke),
+                11 => Some(Action::Sleep),
+                12 => Some(Action::Roll),
+                100..=103 => Some(Action::SetMode(Mode::ALL[(id - 100) as usize])),
                 _ => None,
             }
         }
