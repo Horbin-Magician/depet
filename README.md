@@ -1,16 +1,16 @@
-# DePet · 3D 桌面黑猫
+# DePet · Midnight
 
-DePet 是一只住在 Windows 11 桌面上的 3D 黑猫。它会散步、注视鼠标、追毛线球，累了就趴下来睡觉。程序使用 Rust、GPUI、Direct3D 11 和 Win32，离线运行，默认静音。
+DePet 把 [Cat Cursor](https://github.com/brocketdesign/cat-cursor) 的默认黑猫 Midnight 带到 Windows 11 桌面。它会在工作区底边散步、追毛线球，也会安静地陪伴你。程序采用 Rust、GPUI、Win32 和 Direct3D 11，保留系统光标，离线运行，默认静音。
 
-<img src="docs/turn.gif" width="400" alt="从正面绕到背面再回到正面的三维黑猫">
-<img src="docs/appearance.png" width="295" alt="外观设置和 3D 视角控制">
+<img src="docs/turn.gif" width="392" alt="Midnight 从斜前方旋转到背面，再回到初始视角">
 
-左图由应用的三维渲染器生成。运行时，小猫周围的桌面透明，视角可自由旋转。另见 [互动设置](docs/interaction.png) 和 [系统设置](docs/system.png)。
+[透明角色图](docs/midnight.png) 和 [360° 预览](docs/turn.gif) 由程序的渲染器导出。运行时会根据当前关节、视角与时间生成每一帧。灰色背景仅用于预览。
 
 ## 开始使用
 
-本地便携版位于 `dist/DePet-0.2.0-windows-x64.zip`。解压整个文件夹后双击 **DePet.exe**。可直接运行，无需管理员权限。此版本未签名，未对外发布。克隆源码后可按下方命令自行生成 ZIP。
+本地便携版位于 `dist/DePet-0.3.0-windows-x64.zip`。解压整个文件夹后双击 **DePet.exe**。可直接运行，无需管理员权限。此版本未签名，未对外发布。克隆源码后可按下方命令自行生成 ZIP。
 
+- **调整大小**时，打开「偏好设置 → 外观」。DePet 的 100% 对应 Cat Cursor 默认的 72% 角色尺寸，可按需放大到三倍。
 - **旋转视角**时，按住 Shift，用鼠标左键在猫身上左右拖动。松开后保持角度，Shift + 单击回正。右键选择「转一圈」会自动展示一周，再回到起始视角。
 - **找不到猫**时，再次双击程序，猫会回到鼠标所在屏幕。通知区的猫脸可能在隐藏图标区。
 - **不想被打扰**时，右键猫身，选择「鼠标穿透」或「活动模式 → 勿扰」。单击托盘猫脸即可恢复交互。
@@ -21,15 +21,15 @@ DePet 是一只住在 Windows 11 桌面上的 3D 黑猫。它会散步、注视�
 
 | 操作 | 小猫的反应 |
 | --- | --- |
-| 鼠标靠近 | 眼睛先看过来，头部随后转动 |
-| 单击或双击 | 单击眯眼回应或唤醒，双击原地跳跃 |
-| 在猫身上来回抚摸 | 眯眼、冒爱心，开启音效后会呼噜 |
+| 鼠标靠近 | 站立或坐下时转头注视鼠标 |
+| 单击或双击 | 单击眯眼并冒出「喵！」气泡，睡觉时单击唤醒。双击原地跳跃 |
+| 在猫身上来回抚摸 | 踩奶、转圈、冒出金色爱心，开启音效后会呼噜 |
 | 按住左键移动 | 抓住猫跨屏拖动，松手后下落，快速甩动可抛出 |
 | 右键选择「睡一会儿」 | 主动休息，直到明确叫醒 |
 | 右键选择「打个滚」 | 原地翻滚后恢复 |
 | 右键选择「抛毛线球」 | 追逐、拍打毛线球。单击球、拖拽抛出都能继续玩，右键球可收起 |
 
-猫身和毛线球的可点击区域会随动作及视角变化。脚底阴影、爱心和睡眠符号始终穿透。普通点击与拖拽不改变当前编辑器的键盘焦点。
+猫身和毛线球的可点击区域会随动作及视角变化。投影、柔光、气泡、爱心和睡眠符号允许鼠标穿透。普通点击与拖拽不改变当前编辑器的键盘焦点。
 
 ## 活动模式与设置
 
@@ -66,10 +66,10 @@ pwsh -NoProfile -File scripts/package.ps1
 
 - [实施方案](docs/plan.md) · [便携包说明](docs/release.md)
 - [行为和模式](src/behavior.rs) · [物理运动](src/physics.rs) · [动画姿态](src/rig.rs) · [旋转控制](src/orbit.rs)
-- [三维造型](src/model/kitten.rs) · [网格](src/model/mesh.rs) · [材质与光照](src/model/lighting.hlsl) · [Direct3D 11 渲染](src/model/gpu.rs)
-- [窗口与合成](src/desktop.rs) · [动态命中区域](src/mask.rs) · [接触阴影](src/shadow.rs) · [Win32 交互](src/native.rs)
+- [空间骨架](src/model/midnight.rs) · [关节姿态](src/pose.rs) · [原版着色器](src/model/cat.hlsl) · [Direct3D 11](src/model/gpu.rs) · [互动特效](src/effects.rs)
+- [窗口与合成](src/desktop.rs) · [动态命中区域](src/mask.rs) · [穿透图层](src/shadow.rs) · [Win32 交互](src/native.rs)
 - [全屏避让](src/visibility.rs) · [托盘](src/tray.rs) · [偏好设置](src/preferences.rs) · [配置保存](src/persist.rs)
 
-运行 `cargo run --release --locked --example studio -- target/studio --turn`，可用同一模型导出 360° 预览、不同角度的动作图和多尺寸图标。运行桌宠时无需这些预览文件。
+运行 `cargo run --release --locked --example studio -- target/studio --turn`，可用同一模型导出 360° 预览、透明角色图和多尺寸图标。运行桌宠时无需这些预览文件。
 
-当前版本使用 DePet 原创黑猫，保留金色眼睛、月牙胸斑和浅色轮廓。参考 [Cat Cursor](https://github.com/brocketdesign/cat-cursor) 的交互与三维渲染思路。包内未包含其 Midnight 角色及实现。猫叫和呼噜由 OpenAI Sound 生成，以本地 PCM 音效嵌入程序。[第三方声明来源](packaging/licenses/README.md)记录了需要单独补充许可文本的依赖。
+Midnight 角色、投影参数和着色器来自本地提供的 Cat Cursor 源码。详见 [移植范围](src/model/SOURCE.md)。本地副本未附明确的许可文件，本版本仅在本机交付。猫叫和呼噜由 OpenAI Sound 生成，以本地 PCM 音效嵌入程序。另见 [第三方声明来源](packaging/licenses/README.md)。
