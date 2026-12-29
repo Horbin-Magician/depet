@@ -30,6 +30,47 @@ try{
     if ((Get-Item $exe).VersionInfo.ProductVersion -ne $version){throw 'Version mismatch'}
     "PASS: ZIP, SHA256, contents, binary and version"
     if($AllowWindow) {
+        # A minimal child PATH excludes Cargo and local development tools.
+        # This tests the default data directory in a disposable child profile.
+        if (!('PetInput' -as [type])){Add-Type -Path "$PSScriptRoot/PetInput.cs"}
+        $options=[Diagnostics.ProcessStartInfo]::new($exe)
+        $options.WindowStyle='Hidden'
+        $options.UseShellExecute=$false
+        $options.WorkingDirectory=$root
+        $options.Environment['LOCALAPPDATA']=Join-Path $dir '新的用户目录'
+        $options.Environment['PATH']="$env:SystemRoot\System32;$env:SystemRoot"
+        $before=[PetInput]::GetForegroundWindow()
+        $app=[Diagnostics.Process]::Start($options)
+        $pet=[IntPtr]::Zero
+        try{
+            $settings=Join-Path $options.Environment['LOCALAPPDATA'] 'DePet/settings.json'
+            for ($i=0; $i -lt 70; $i++){
+                if($app.HasExited){throw "Default startup failed ($($app.ExitCode))"}
+                $pet=[PetInput]::Find($app.Id)
+                if($pet -ne 0 -and (Test-Path -LiteralPath $settings)){break}
+                Start-Sleep -Milliseconds 75
+            }
+            if ($pet -eq 0 -or [PetInput]::GetForegroundWindow() -ne $before) {throw 'Missing pet or changed foreground'}
+            $icon=[PetInput+Rect]::new()
+            if([PetInput]::TrayStatus($pet,[ref]$icon) -ne 0){throw 'Missing notification icon'}
+            $defaults=Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json
+            if ($defaults.mode -ne 'free' -or $defaults.audio -or $defaults.shortcut -or !$defaults.topmost) {
+                throw 'Unexpected first-launch preferences'
+            }
+            if($app.Modules | Where-Object ModuleName -Match '^vcruntime\d+.*\.dll$'){
+                Write-Warning 'A VC runtime is loaded transitively. Check the executable import table.'
+            }
+            [void][PetInput]::PostMessageW($pet,0x10,0,0)
+            if (!$app.WaitForExit(3000) -or $app.ExitCode -ne 0) {throw 'Shutdown failed'}
+            if([PetInput]::TrayStatus($pet,[ref]$icon) -eq 0){throw 'Notification icon left behind'}
+        } finally {
+            if(!$app.HasExited){
+                if($pet -ne 0){[void][PetInput]::PostMessageW($pet,0x10,0,0)}
+                if(!$app.WaitForExit(2200)){$app.Kill();$app.WaitForExit()}
+            }
+            $app.Dispose()
+        }
+        'PASS: first launch with minimal PATH, default settings, focus and notification icon'
         & "$PSScriptRoot/preferences.ps1" -Executable $exe
         Test-Contents
         'PASS: clean launch and shutdown from an extracted path containing spaces and Unicode'
