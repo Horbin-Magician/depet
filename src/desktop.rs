@@ -64,12 +64,27 @@ impl Desktop {
                 0
             );
         }
-        Self {
+        let mut desktop = Self {
             native: Native::install(hwnd),
             hwnd,
             clip,
             mask: None,
+        };
+        desktop.sync_mask(&Frame::sample(0., true, false), window.scale_factor());
+        desktop.native.center(POINT::default());
+        // Register the recovery entry and establish the region before showing.
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE,
+            );
         }
+        desktop
     }
 
     pub fn sync_mask(&mut self, frame: &Frame, scale: f32) {

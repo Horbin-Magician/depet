@@ -1,8 +1,10 @@
 //! Windows desktop companion prototype. No upstream assets.
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 mod desktop;
 mod drag;
 mod geometry;
 mod native;
+mod tray;
 
 use desktop::Desktop;
 use geometry::{Frame, RIM, SIDE, Shape};
@@ -17,13 +19,25 @@ struct Pet {
 impl Pet {
     fn new(window: &Window, clip: bool, cx: &mut Context<Self>) -> Self {
         cx.spawn(async move |this, cx| {
+            let mut delay = 33;
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(33))
+                    .timer(Duration::from_millis(delay))
                     .await;
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                let Ok(next) = this.update(cx, |pet, cx| {
+                    if !pet.desktop.native.visible() {
+                        return 250;
+                    }
+                    cx.notify();
+                    if pet.desktop.native.dragging() {
+                        16
+                    } else {
+                        33
+                    }
+                }) else {
                     break;
-                }
+                };
+                delay = next;
             }
         })
         .detach();
@@ -59,29 +73,27 @@ impl Render for Pet {
             self.desktop.native.dragging(),
         );
         self.desktop.sync_mask(&frame, window.scale_factor());
-        div()
-            .size_full()
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |_, _, window, _| {
-                        for shape in &frame.parts {
-                            paint(window, shape, true);
-                        }
-                        for shape in frame.parts.iter().chain(&frame.details) {
-                            paint(window, shape, false);
-                        }
-                    },
-                )
-                .size_full(),
+        div().size_full().child(
+            canvas(
+                |_, _, _| (),
+                move |_, _, window, _| {
+                    for shape in &frame.parts {
+                        paint(window, shape, true);
+                    }
+                    for shape in frame.parts.iter().chain(&frame.details) {
+                        paint(window, shape, false);
+                    }
+                },
             )
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.quit())
+            .size_full(),
+        )
     }
 }
 
 fn main() {
     let clip = !std::env::args().any(|arg| arg == "--raw");
     gpui_platform::application().run(move |cx: &mut App| {
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
         let bounds = Bounds::centered(None, size(px(SIDE), px(SIDE)), cx);
         cx.open_window(
             WindowOptions {
@@ -89,6 +101,7 @@ fn main() {
                 kind: WindowKind::PopUp,
                 titlebar: None,
                 focus: false,
+                show: false,
                 is_resizable: false,
                 window_background: WindowBackgroundAppearance::Transparent,
                 ..Default::default()
