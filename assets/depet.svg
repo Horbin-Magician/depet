@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 112 112" width="112" height="112">
+  <title>DePet</title>
+  <path fill="#1c1c29" stroke="#fff8e9" stroke-width="5" stroke-linejoin="round"
+        d="M10 54C9 42 8 13 15 10C21 8 32 20 38 26C48 23 64 23 74 26C80 20 91 8 97 10C104 13 103 42 102 54C114 87 87 100 56 100C25 100 -2 87 10 54Z"/>
+  <path fill="#b76785" d="M17 44Q14 15 20 22Q28 29 32 34Q23 37 17 44ZM95 44Q98 15 92 22Q84 29 80 34Q89 37 95 44Z"/>
+  <g fill="#ffbf42">
+    <ellipse cx="34" cy="59" rx="14" ry="16"/>
+    <ellipse cx="78" cy="59" rx="14" ry="16"/>
+  </g>
+  <g fill="#0d0e17">
+    <ellipse cx="36" cy="59" rx="7" ry="12"/>
+    <ellipse cx="76" cy="59" rx="7" ry="12"/>
+  </g>
+  <g fill="#fffdf5">
+    <circle cx="33" cy="53" r="3"/>
+    <circle cx="73" cy="53" r="3"/>
+    <circle cx="39" cy="64" r="1.35"/>
+    <circle cx="79" cy="64" r="1.35"/>
+  </g>
+  <path fill="#f4a4a1" d="M50 75Q50 72 56 72Q62 72 62 75Q56 83 50 75Z"/>
+  <path fill="none" stroke="#b6a6ba" stroke-linecap="round" stroke-width="2.4" d="M48 82Q51 88 56 82Q61 88 64 82"/>
+</svg>

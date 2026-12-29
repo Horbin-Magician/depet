@@ -4,7 +4,7 @@ use std::{cell::Cell, ptr};
 use windows_sys::{
     Win32::{
         Foundation::{HWND, POINT},
-        Graphics::Gdi::{CreateBitmap, DeleteObject},
+        System::LibraryLoader::GetModuleHandleW,
         UI::{Shell::*, WindowsAndMessaging::*},
     },
     w,
@@ -271,57 +271,16 @@ impl Drop for Tray {
     }
 }
 
-// Hand-drawn 16px silhouette with a light keyline for both taskbar themes.
+// LR_SHARED is deliberately absent. Tray owns this icon until drop.
 fn cat_icon() -> HICON {
-    let rows = [
-        b"................",
-        b"..WW........WW..",
-        b".W##W......W##W.",
-        b".W###WWWWWW###W.",
-        b".W############W.",
-        b".W############W.",
-        b"W##############W",
-        b"W###YY####YY###W",
-        b"W###YY####YY###W",
-        b"W###YY####YY###W",
-        b"W######PP######W",
-        b".W############W.",
-        b"..W##########W..",
-        b"...WWW####WWW...",
-        b"......WWWW......",
-        b"................",
-    ];
-    let pixels: Vec<u32> = rows
-        .iter()
-        .flat_map(|row| row.iter())
-        .map(|c| match c {
-            b'W' => 0xfffff8e9,
-            b'#' => 0xff232335,
-            b'Y' => 0xffffbf42,
-            b'P' => 0xfff4a4a1,
-            _ => 0,
-        })
-        .collect();
-    // CreateIconIndirect copies both bitmaps. The caller owns only the HICON.
     unsafe {
-        let mask = CreateBitmap(16, 16, 1, 1, [0u8; 32].as_ptr().cast());
-        let color = CreateBitmap(16, 16, 1, 32, pixels.as_ptr().cast());
-        let icon = if mask.is_null() || color.is_null() {
-            ptr::null_mut()
-        } else {
-            CreateIconIndirect(&ICONINFO {
-                fIcon: 1,
-                hbmMask: mask,
-                hbmColor: color,
-                ..Default::default()
-            })
-        };
-        if !mask.is_null() {
-            DeleteObject(mask);
-        }
-        if !color.is_null() {
-            DeleteObject(color);
-        }
-        icon
+        LoadImageW(
+            GetModuleHandleW(ptr::null()),
+            ptr::without_provenance(1), // MAKEINTRESOURCEW(1)
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON),
+            GetSystemMetrics(SM_CYSMICON),
+            LR_DEFAULTCOLOR,
+        )
     }
 }

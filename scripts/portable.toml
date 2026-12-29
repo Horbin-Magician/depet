@@ -1,0 +1,3 @@
+# Limit the static C runtime to the packaged x64 executable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

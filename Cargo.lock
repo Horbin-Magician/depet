@@ -837,10 +837,12 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 name = "depet"
 version = "0.1.0"
 dependencies = [
+ "embed-resource",
  "gpui",
  "gpui_platform",
  "rand 0.9.5",
  "raw-window-handle",
+ "resvg",
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
