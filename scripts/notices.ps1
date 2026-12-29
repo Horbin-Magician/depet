@@ -33,8 +33,11 @@ $ids=@{}
 [void]$index.AppendLine('DePet | Third-party notices')
 [void]$index.AppendLine('Target graph includes Rust build dependencies. Repeated texts are indexed once.')
 [void]$index.AppendLine('For Rust library components see RUST-NOTICES.html.')
-[void]$index.AppendLine('Original DePet kitten and art. The local cat sounds were generated with OpenAI Sound.')
-[void]$index.AppendLine('No Cat Cursor code or character assets are included.')
+[void]$index.AppendLine('Cat Cursor by brocketdesign — Midnight character and Windows renderer')
+[void]$index.AppendLine('https://github.com/brocketdesign/cat-cursor/tree/320436985a25f86e9e4518ab54f4dce4d7f83117/windows')
+[void]$index.AppendLine('Built from the supplied local cat.hlsl. Style, projection, poses, animation, effects and icon framing adapted in Rust.')
+[void]$index.AppendLine('No explicit license file accompanied the supplied copy. Local build only.')
+[void]$index.AppendLine('The local cat sounds were generated with OpenAI Sound.')
 [void]$index.AppendLine('SeaHash is credited to the authors named in its Cargo manifest with the standard MIT grant.')
 [void]$index.AppendLine()
 $count=0
