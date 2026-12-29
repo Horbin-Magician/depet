@@ -19,6 +19,10 @@ DePet 是一只住在 Windows 11 桌面上的黑猫。它会落在工作区底�
 - **调整设置**时，右键猫身或猫脸，选择「偏好设置」。设置窗口支持 Tab、Shift + Tab、回车、空格和 Esc。
 - **退出**时，右键猫身或托盘图标，选择「退出 DePet」。关闭设置页会保留桌宠。
 
+## 和小黑猫玩一会儿
+
+[![原创黑猫的八种互动姿态，从注视、抚摸到玩毛线球和睡觉](docs/gestures.svg)](docs/gestures.svg)
+
 | 操作 | 小猫的反应 |
 | --- | --- |
 | 鼠标靠近 | 眼睛先看过来，头部随后转动 |
@@ -70,6 +74,7 @@ pwsh -NoProfile -File scripts/test-package.ps1
 
 - [实施方案与范围](docs/plan.md) · [P0b 原始记录](docs/p0b.md) · [发布验收与复测命令](docs/release.md)
 - [行为和模式](src/behavior.rs) · [固定步长物理](src/physics.rs) · [动画骨架](src/rig.rs) · [绘制和命中轮廓](src/geometry.rs)
+- [互动图解生成器](examples/gestures.rs)直接使用桌宠的关节姿态和形状数据，可运行 `cargo run --locked --example gestures -- docs/gestures.svg` 更新图解。
 - [Win32 交互](src/native.rs) · [全屏判断](src/visibility.rs) · [托盘](src/tray.rs) · [偏好设置](src/preferences.rs) · [配置保存](src/persist.rs)
 
 本版采用原创几何黑猫，参考 [Cat Cursor](https://github.com/brocketdesign/cat-cursor) 的交互思路。没有引入上游 Midnight 角色素材或代码。猫叫和呼噜由 OpenAI Sound 生成，以本地 PCM 音效嵌入程序。[第三方声明来源](packaging/licenses/README.md)记录了需要单独补充许可文本的依赖。
