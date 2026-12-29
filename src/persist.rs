@@ -11,9 +11,11 @@ use std::{
 };
 
 pub struct Writer {
-    tx: Option<SyncSender<Settings>>,
+    tx: SyncSender<Settings>,
     worker: Option<JoinHandle<()>>,
     error: Arc<AtomicBool>,
+    backup_error: Arc<AtomicBool>,
+    pub recovered: bool,
     submitted: Option<Settings>,
 }
 impl Writer {
@@ -21,21 +23,31 @@ impl Writer {
         let (tx, rx) = sync_channel(1);
         let error = Arc::new(AtomicBool::new(false));
         let status = error.clone();
+        let recovered = store.recovered;
+        let backup_error = Arc::new(AtomicBool::new(false));
+        let backup_status = backup_error.clone();
         let worker = thread::Builder::new()
             .name("depet-settings".into())
             .spawn(move || {
                 while let Ok(s) = rx.recv() {
                     let latest = rx.try_iter().last().unwrap_or(s);
                     status.store(store.save(latest).is_err(), Ordering::Release);
+                    backup_status.store(store.backup_failed, Ordering::Release);
                 }
             })
             .ok();
         Self {
-            tx: Some(tx),
+            tx,
             worker,
             error,
+            backup_error,
+            recovered,
             submitted: None,
         }
+    }
+
+    pub fn backup_error(&self) -> bool {
+        self.backup_error.load(Ordering::Acquire)
     }
 
     pub fn submit(&mut self, mut settings: Settings, moving: bool) -> bool {
@@ -45,25 +57,30 @@ impl Writer {
             if moving {
                 settings.location = previous.location;
             }
-            if previous == settings && !failed {
+            // Account for each visible second, but only wake the file
+            // writer once per minute for time alone. finish() saves the rest.
+            let mut comparable = settings;
+            if previous.memory.seconds / 60 == settings.memory.seconds / 60
+                && previous.memory.met == settings.memory.met
+            {
+                comparable.memory.seconds = previous.memory.seconds;
+            }
+            if previous == comparable && !failed {
                 return true;
             }
         }
-        if let Some(tx) = &self.tx {
-            match tx.try_send(settings) {
-                Ok(()) => self.submitted = Some(settings),
-                Err(TrySendError::Full(_)) => {} // Retry on the next check.
-                Err(TrySendError::Disconnected(_)) => return false,
-            }
+        match self.tx.try_send(settings) {
+            Ok(()) => self.submitted = Some(settings),
+            Err(TrySendError::Full(_)) => {} // Retry on the next check.
+            Err(TrySendError::Disconnected(_)) => return false,
         }
         !failed
     }
 
-    pub fn finish(&mut self, settings: Settings) {
-        if let Some(tx) = self.tx.take() {
-            let _ = tx.send(settings);
-        }
-        if let Some(worker) = self.worker.take() {
+    pub fn finish(self, settings: Settings) {
+        let _ = self.tx.send(settings);
+        drop(self.tx);
+        if let Some(worker) = self.worker {
             let _ = worker.join();
         }
     }
@@ -72,6 +89,26 @@ impl Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn time_alone_is_coalesced_but_preference_edits_record_current_seconds() {
+        let root = std::env::temp_dir().join(format!("depet-time-{}", rand::random::<u64>()));
+        let (store, mut s) = Store::load(&root);
+        let mut writer = Writer::new(store);
+        writer.submitted = Some(s);
+        s.memory.seconds = 17;
+        assert!(writer.submit(s, false));
+        assert_eq!(writer.submitted.unwrap().memory.seconds, 0);
+        s.mute_night = true;
+        assert!(writer.submit(s, false));
+        assert_eq!(writer.submitted.unwrap().memory.seconds, 17);
+        s.memory.seconds = 24;
+        writer.finish(s);
+        assert_eq!(Store::load(&root).1, s);
+        std::fs::remove_file(root.join("settings.json")).unwrap();
+        std::fs::remove_file(root.join("settings.backup.json")).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
     #[test]
     fn close_flushes_the_latest_settings_without_recording_the_walk() {
         let root = std::env::temp_dir().join(format!("depet-writer-{}", rand::random::<u64>()));
@@ -88,6 +125,7 @@ mod tests {
         writer.finish(s);
         assert_eq!(Store::load(&root).1, s);
         std::fs::remove_file(root.join("settings.json")).unwrap();
+        std::fs::remove_file(root.join("settings.backup.json")).unwrap();
         std::fs::remove_dir(root).unwrap();
     }
 }

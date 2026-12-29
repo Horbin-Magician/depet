@@ -18,6 +18,7 @@ const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
     SetMode(Mode),
+    QuietFor(u8),
     Stroke,
     Sleep,
     Roll,
@@ -34,6 +35,7 @@ pub enum Action {
 
 #[derive(Clone, Copy, Default)]
 pub struct MenuState {
+    pub manual_pass: bool,
     pub mode: Mode,
     pub asleep: bool,
     pub yarn: bool,
@@ -143,7 +145,10 @@ impl Tray {
                 return None;
             }
             let visible = IsWindowVisible(hwnd) != 0;
-            let pass = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT != 0;
+            let pass = self.state.get().map_or_else(
+                || GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT != 0,
+                |s| s.manual_pass,
+            );
             let available = if self.present.get() {
                 MF_STRING
             } else {
@@ -189,6 +194,10 @@ impl Tray {
                         }
                         AppendMenuW(modes, flags, 100 + i, label.as_ptr());
                     }
+                    AppendMenuW(modes, MF_SEPARATOR, 0, ptr::null());
+                    AppendMenuW(modes, available, 115, w!("勿扰 15 分钟"));
+                    AppendMenuW(modes, available, 130, w!("勿扰 30 分钟"));
+                    AppendMenuW(modes, available, 160, w!("勿扰 1 小时"));
                     if AppendMenuW(menu, MF_POPUP, modes as usize, w!("活动模式(&A)")) == 0 {
                         DestroyMenu(modes);
                     }
@@ -257,6 +266,7 @@ impl Tray {
                 15 => Some(Action::Preferences),
                 16 => Some(Action::Turn),
                 100..=103 => Some(Action::SetMode(Mode::ALL[(id - 100) as usize])),
+                115 | 130 | 160 if self.present.get() => Some(Action::QuietFor((id - 100) as u8)),
                 _ => None,
             }
         }

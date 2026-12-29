@@ -2,7 +2,7 @@
 use super::{
     desktop::Desktop,
     graphics::{Graphics, Sprite},
-    native::Event,
+    native::{Event, Role},
     screen::{Placement, Screen},
 };
 use depet::{behavior::Pet, config::Settings};
@@ -14,16 +14,8 @@ pub struct Overlay {
 }
 
 impl Overlay {
-    pub fn new(window: &Window, at: Placement, passive: bool, graphics: Graphics) -> Self {
-        let desktop = Desktop::new(
-            window,
-            true,
-            Some(at),
-            Settings::default(),
-            true,
-            passive,
-            graphics,
-        );
+    pub fn new(window: &Window, at: Placement, graphics: Graphics) -> Self {
+        let desktop = Desktop::new(window, Role::Yarn, at, Settings::default(), graphics);
         Self {
             desktop,
             sprite: Sprite::Yarn(0.),
@@ -34,18 +26,20 @@ impl Overlay {
         self.desktop.native.overlay(false, true);
     }
 
-    pub fn input(&self, pet: &mut Pet, screen: Screen) -> bool {
+    pub fn input(&self, pet: &mut Pet, screen: Screen) {
         let native = &self.desktop.native;
         for event in std::mem::take(&mut *native.events.borrow_mut()) {
             if let Some(ball) = pet.ball {
                 match event {
                     Event::Release {
-                        anchor, velocity, ..
+                        placement: Placement { x, y, side },
+                        velocity,
+                        ..
                     } => {
-                        let [x, y] = screen.local(anchor);
-                        pet.throw_ball(x, (y - 5.).max(0.), velocity.map(|v| v / screen.scale));
+                        let [x, y] = screen.local([x + side / 2, y + side]);
+                        pet.throw_ball(x, y.max(0.), velocity.map(|v| v / screen.scale));
                     }
-                    Event::Tap | Event::Jump => {
+                    Event::Tap(_) | Event::Jump => {
                         let sign = if ball.x < screen.world().width * 0.5 {
                             1.
                         } else {
@@ -58,7 +52,11 @@ impl Overlay {
                 }
             }
         }
-        native.pressed() && pet.ball.is_some()
+        let grip = native
+            .position()
+            .filter(|_| native.pressed() && pet.ball.is_some())
+            .map(|p| screen.local([p.x + p.side / 2, p.y + p.side]));
+        pet.grip_ball(grip);
     }
 
     pub fn sync(
@@ -83,9 +81,12 @@ impl Overlay {
         self.sprite = Sprite::Yarn(pet.spin);
         p.y = p.y.max(screen.work[1]);
         native.sync_overlay_style(settings);
-        native.schedule(p);
+        let moving = native.schedule(p);
         native.overlay(true, pass);
-        cx.notify();
+        // Like the cat, a moving ball will be redrawn by the placement event.
+        if !moving {
+            cx.notify();
+        }
     }
 }
 

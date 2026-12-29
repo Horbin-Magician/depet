@@ -4,7 +4,7 @@ use crate::{
     native::Native,
     startup,
 };
-use depet::config::{Mode, Settings};
+use depet::config::{Mode, Power, Settings};
 use gpui::{prelude::*, *};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -453,7 +453,9 @@ impl Render for Preferences {
         let angle = self.native.orbit.borrow().angle();
         if self.angle != Some(angle) {
             self.angle = Some(angle);
-            if let Ok(new) = self.graphics.paint(Sprite::Portrait(angle), 180)
+            if let Ok(new) =
+                self.graphics
+                    .paint(Sprite::Portrait(angle), 180, &mut Vec::new(), Power::Smooth)
                 && let Some(old) = self.portrait.replace(new.image)
             {
                 let _ = window.drop_image(old);

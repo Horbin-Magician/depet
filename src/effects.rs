@@ -1,6 +1,10 @@
 //! Windows drawing port of the supplied Cat Cursor Effects.cs. Decorations
 //! are composited using the rig's projected anchors, then excluded from input.
-use depet::{behavior::Action, model::Reaction};
+use depet::{
+    behavior::Action,
+    model::Reaction,
+    timer::{Cue, NOTICE_SECONDS},
+};
 use std::ptr::{null, null_mut};
 use windows_sys::{Win32::Graphics::GdiPlus as gd, w};
 
@@ -263,6 +267,24 @@ impl Graphics {
             }
         }
     }
+    fn notice(&self, r: Reaction, label: &Label, age: f32) {
+        let alpha = (age / 0.18)
+            .min((NOTICE_SECONDS - age) / 0.38)
+            .clamp(0., 1.);
+        let w = (label.bounds.Width + 30.).clamp(90., 212.);
+        let center = r.head_x.clamp(w * 0.5 + 10., 230. - w * 0.5);
+        self.translate(
+            center,
+            (r.ear_y + 26.).clamp(108., 201.) - (1. - alpha) * 5.,
+        );
+        self.oval([-w * 0.5, -19., w, 38.], 2.1, alpha);
+        self.oval(
+            [(r.head_x - center).clamp(-26., 26.) - 4., -28., 8., 7.],
+            1.7,
+            alpha,
+        );
+        label.draw(self, [0., 0.], 0., fade(0x191920, alpha), false);
+    }
     fn tap(&self, r: Reaction) {
         let k = (r.t - 0.09) / 0.3;
         if !(0.0..1.).contains(&k) {
@@ -304,6 +326,7 @@ impl Drop for Runtime {
 
 pub struct Effects {
     meow: Option<Label>,
+    notices: Vec<(Cue, Option<Label>)>,
     // Declared last so the label is released before GDI+ shuts down.
     _runtime: Runtime,
 }
@@ -328,15 +351,40 @@ impl Effects {
             ],
             23.,
         );
+        let notices = Cue::ALL
+            .into_iter()
+            .map(|cue| {
+                let text: Vec<u16> = cue.label().encode_utf16().chain([0]).collect();
+                let label = Label::new(
+                    text.as_ptr(),
+                    &[
+                        w!("Microsoft YaHei"),
+                        w!("Microsoft YaHei UI"),
+                        w!("Segoe UI"),
+                    ],
+                    17.,
+                );
+                (cue, label)
+            })
+            .collect();
         Some(Self {
             meow,
+            notices,
             _runtime: runtime,
         })
     }
 
-    pub fn paint(&self, r: Reaction, side: u32, body: &mut [u8]) -> Option<Vec<u8>> {
-        if (r.action == Action::Sleep && r.t <= 1.2)
-            || (r.action == Action::Bat && !(0.09..0.39).contains(&r.t))
+    pub fn paint(
+        &self,
+        r: Reaction,
+        side: u32,
+        body: &mut [u8],
+        image: &mut Vec<u8>,
+        [left, top, right, bottom]: [usize; 4],
+    ) -> Option<()> {
+        if r.notice.is_none()
+            && ((r.action == Action::Sleep && r.t <= 1.2)
+                || (r.action == Action::Bat && !(0.09..0.39).contains(&r.t)))
         {
             return None;
         }
@@ -344,7 +392,8 @@ impl Effects {
         if !(1..=4096).contains(&side) || body.len() != (side * side * 4) as usize {
             return None;
         }
-        let mut image = body.to_vec();
+        image.clear();
+        image.extend_from_slice(body);
         // The borrowed pixel array outlives both the graphics and bitmap.
         // The copy is modified only by GDI+ until both handles are dropped.
         unsafe {
@@ -371,27 +420,83 @@ impl Effects {
             gd::GdipSetInterpolationMode(g.0, gd::InterpolationModeHighQualityBicubic);
             g.translate(-r.origin[0] * r.scale, side as f32 + r.origin[1] * r.scale);
             gd::GdipScaleWorldTransform(g.0, r.scale, -r.scale, gd::MatrixOrderPrepend);
-            match r.action {
-                Action::Meow => g.meow(r, self.meow.as_ref()?),
-                Action::Purr => g.purr(r),
-                Action::Sleep => g.sleep(r),
-                Action::Bat => g.tap(r),
-                _ => return None,
+            if let Some(n) = r.notice {
+                let label = self.notices.iter().find(|(c, _)| *c == n.cue)?.1.as_ref()?;
+                g.notice(r, label, n.age);
+            } else {
+                match r.action {
+                    Action::Meow => g.meow(r, self.meow.as_ref()?),
+                    Action::Purr => g.purr(r),
+                    Action::Sleep => g.sleep(r),
+                    Action::Bat => g.tap(r),
+                    _ => return None,
+                }
             }
         }
         // Never expand the interactive region for floating marks. A mark
         // crossing the ear stays above it without duplicating the edge alpha.
-        for (base, finished) in body
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(image.as_chunks_mut::<4>().0)
-        {
-            if !crate::shadow::effect(base) {
-                *base = *finished;
-                *finished = [0; 4];
+        let base = body.as_chunks_mut::<4>().0;
+        let extra = image.as_chunks_mut::<4>().0;
+        for y in top..bottom {
+            let row = y * side as usize;
+            for i in row + left..row + right {
+                if !crate::shadow::effect(&base[i]) {
+                    base[i] = extra[i];
+                    extra[i] = [0; 4];
+                }
             }
         }
-        Some(image)
+        Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use depet::{
+        model::{Model, Renderer, SurfaceBuffer},
+        rig::Rig,
+        timer::Notice,
+    };
+
+    #[test]
+    fn reminder_bubbles_are_visible_but_do_not_enlarge_the_hit_mask() {
+        let mut gpu = Renderer::software().unwrap();
+        let mut surface = SurfaceBuffer::default();
+        let mut model = Model::default();
+        let effects = Effects::new().expect("GDI+");
+        let mut extra = Vec::with_capacity(360 * 360 * 4);
+        let address = extra.as_ptr();
+        for (i, cue) in Cue::ALL.into_iter().enumerate() {
+            let mut rig = Rig::still(Action::Loaf, 1.4, -2.3);
+            rig.notice = Some(Notice { cue, age: 1. });
+            model.kitten(&rig, i as f32 * 0.64);
+            let mut body = gpu.draw_premultiplied(&mut surface, &model, 360).unwrap();
+            let before = crate::mask::Mask::from_test(&body, 360);
+            effects
+                .paint(
+                    model.reaction(360).unwrap(),
+                    360,
+                    &mut body,
+                    &mut extra,
+                    surface.bounds(),
+                )
+                .unwrap();
+            assert_eq!(extra.as_ptr(), address);
+            assert!(
+                extra
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|p| p[3] > 180 && p[2] > 200)
+                    .count()
+                    > 1500
+            );
+            let after = crate::mask::Mask::from_test(&body, 360);
+            assert!(before == after, "cue {cue:?}");
+            rig.silence_effects();
+            model.kitten(&rig, 0.);
+            assert!(model.reaction(360).is_none());
+        }
     }
 }

@@ -3,7 +3,7 @@
 #[derive(Clone, Copy, Debug)]
 pub struct Drag {
     press: [i32; 2],
-    offset: [f32; 2],
+    pub offset: [f32; 2],
     pub side: i32,
     scale: f32,
     pub moving: bool,

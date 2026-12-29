@@ -9,16 +9,15 @@ use crate::{
     visibility::{self, Visibility},
 };
 use depet::config::{Mode, Settings};
+use depet::{interaction::Zone, model::Model, rig::Rig};
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     rc::Rc,
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-    Graphics::Gdi::{
-        ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
-    },
+    Graphics::Gdi::ClientToScreen,
     System::RemoteDesktop::{
         NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
     },
@@ -36,6 +35,7 @@ use windows_sys::Win32::{
 
 const APPLY: u32 = WM_APP + 0x35;
 const VISIBILITY: u32 = WM_APP + 0x36;
+const AUTO_STYLE: u32 = WM_APP + 0x37;
 const HOTKEY: i32 = 0x2510;
 const DRAG_TIMER: usize = 0xd301;
 const MOVE: u32 = WM_APP + 0x32;
@@ -46,25 +46,41 @@ const SUMMON: u32 = WM_APP + 0x33;
 pub enum Event {
     Release {
         cursor: [i32; 2],
-        anchor: [i32; 2],
+        placement: Placement,
         velocity: [f32; 2],
     },
-    Tap,
+    Tap(Zone),
     Jump,
     Recall,
     Restore,
-    Stroke,
+    Stroke(Zone),
     Roll,
     Yarn,
     Preferences,
+    Explore,
     Sleep,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Pet,
+    Yarn,
+}
+
+pub fn z_order(topmost: bool) -> HWND {
+    if topmost {
+        HWND_TOPMOST
+    } else {
+        HWND_NOTOPMOST
+    }
 }
 
 pub struct Native {
     hwnd: HWND,
     drag: Cell<Option<Drag>>,
     pub orbit: RefCell<Orbit>,
-    pub golden: Cell<bool>,
+    pub presented: Cell<Option<(Rig, f32)>>,
+    pub planner: RefCell<depet::timer::Planner>,
     tray: Option<Tray>,
     shadow: Option<Shadow>,
     overlay: Cell<Option<(bool, bool)>>,
@@ -72,44 +88,49 @@ pub struct Native {
     visibility: Cell<Visibility>,
     next_poll: Cell<Instant>,
     hotkey: Cell<bool>,
+    manual_pass: Cell<bool>,
+    yielding: Cell<bool>,
     pub issue: Cell<Option<&'static str>>,
     pub events: RefCell<Vec<Event>>,
+    pub wake: OnceCell<async_channel::Sender<()>>,
     pending: Cell<Option<Placement>>,
     trail: RefCell<Trail>,
     last_click: Cell<Option<(Instant, [i32; 2])>>,
     rubbing: Cell<Option<(Instant, i32, i32, u8)>>,
-    pub probe: bool,
-    background: bool,
+    last_hover: Cell<Option<Instant>>,
+    role: Role,
 }
 
 impl Native {
-    pub fn install(
-        hwnd: HWND,
-        settings: Settings,
-        probe: bool,
-        prop: bool,
-        background: bool,
-    ) -> Rc<Self> {
+    pub fn install(hwnd: HWND, settings: Settings, role: Role) -> Rc<Self> {
         let state = Rc::new(Self {
             hwnd,
             drag: Cell::new(None),
             orbit: RefCell::default(),
-            golden: Cell::new(true),
-            tray: (!prop && !background).then(|| Tray::new(hwnd)),
-            shadow: if !prop && !probe { Shadow::new() } else { None },
+            presented: Cell::default(),
+            planner: RefCell::default(),
+            tray: (role == Role::Pet).then(|| Tray::new(hwnd)),
+            shadow: if role == Role::Pet {
+                Shadow::new()
+            } else {
+                None
+            },
             overlay: Cell::default(),
             settings: Cell::new(settings),
             visibility: Cell::default(),
             next_poll: Cell::new(Instant::now()),
             hotkey: Cell::new(false),
+            manual_pass: Cell::new(false),
+            yielding: Cell::new(false),
             issue: Cell::new(None),
             events: RefCell::default(),
+            wake: OnceCell::new(),
             pending: Cell::default(),
             trail: RefCell::default(),
             last_click: Cell::default(),
             rubbing: Cell::default(),
-            probe,
-            background,
+            last_hover: Cell::default(),
+            role,
         });
         // The subclass owns one strong reference until WM_NCDESTROY.
         let data = Rc::into_raw(state.clone());
@@ -125,9 +146,7 @@ impl Native {
         {
             state.restore_mode();
         }
-        if background {
-            state.set_pass(true);
-        } else if !probe && !prop {
+        if role == Role::Pet {
             state.update_menu(false, false);
             state.configure(state.settings.get());
         }
@@ -139,6 +158,7 @@ impl Native {
             return;
         };
         tray.state.set(Some(tray::MenuState {
+            manual_pass: self.manual_pass.get(),
             yarn,
             audio: self.settings.get().audio,
             mode: self.settings.get().mode,
@@ -146,7 +166,13 @@ impl Native {
         }));
     }
 
-    pub fn present_shadow(&self, bgra: &[u8], below: Option<&[u8]>, side: i32) -> bool {
+    pub fn present_shadow(
+        &self,
+        bgra: &[u8],
+        below: Option<&[u8]>,
+        side: i32,
+        bounds: [usize; 4],
+    ) -> bool {
         let Some(shadow) = &self.shadow else {
             return false;
         };
@@ -157,9 +183,10 @@ impl Native {
         shadow.follow(
             self.hwnd,
             placement,
-            self.settings.get().opacity,
+            self.effective_opacity(),
             bgra,
             below,
+            bounds,
         )
     }
 
@@ -171,6 +198,14 @@ impl Native {
 
     pub fn emit(&self, event: Event) {
         self.events.borrow_mut().push(event);
+        self.wake_up();
+    }
+
+    // Coalesce input bursts and return to Win32 before GPUI updates the scene.
+    pub fn wake_up(&self) {
+        if let Some(tx) = self.wake.get() {
+            let _ = tx.try_send(());
+        }
     }
 
     pub fn pressed(&self) -> bool {
@@ -307,15 +342,42 @@ impl Native {
             self.hotkey.set(settings.shortcut);
         }
         let old = self.settings.replace(settings);
-        let pass = settings.mode == Mode::Quiet || (old.mode == settings.mode && self.pass());
+        let pass =
+            settings.mode == Mode::Quiet || (old.mode == settings.mode && self.manual_pass.get());
+        if old.mode != settings.mode {
+            self.yielding.set(false);
+        }
+        self.manual_pass.set(pass);
+        self.wake_up();
         unsafe {
             PostMessageW(self.hwnd, APPLY, pass as usize, 0);
         }
     }
 
     fn set_pass(&self, enabled: bool) {
-        let enabled = enabled || self.background;
-        let opacity = self.settings.get().opacity;
+        self.manual_pass.set(enabled);
+        self.apply_style();
+    }
+
+    pub fn yield_input(&self, active: bool) {
+        if self.yielding.replace(active) != active {
+            unsafe {
+                PostMessageW(self.hwnd, AUTO_STYLE, 0, 0);
+            }
+        }
+    }
+
+    pub fn effective_opacity(&self) -> u8 {
+        if self.yielding.get() {
+            self.settings.get().opacity.min(24)
+        } else {
+            self.settings.get().opacity
+        }
+    }
+
+    fn apply_style(&self) {
+        let enabled = self.manual_pass.get() || self.yielding.get();
+        let opacity = self.effective_opacity();
         unsafe {
             let original = GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32;
             let interactive = original & !(WS_EX_LAYERED | WS_EX_TRANSPARENT);
@@ -342,32 +404,13 @@ impl Native {
             }
         }
     }
-    pub fn center(&self, anchor: POINT) {
-        let mut rect = RECT::default();
-        unsafe {
-            if GetWindowRect(self.hwnd, &mut rect) != 0
-                && let Some(area) = work_area(anchor)
-            {
-                let x = area.left + (area.right - area.left - (rect.right - rect.left)) / 2;
-                let y = area.top + (area.bottom - area.top - (rect.bottom - rect.top)) / 2;
-                SetWindowPos(
-                    self.hwnd,
-                    HWND_TOPMOST,
-                    x,
-                    y,
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_NOACTIVATE,
-                );
-            }
-        }
-    }
 
     fn act(&self, action: Action) {
         let Some(tray) = &self.tray else {
             return;
         };
         self.cancel();
+        self.wake_up();
         unsafe {
             match action {
                 Action::Audio => {
@@ -378,9 +421,14 @@ impl Native {
                 Action::Yarn => self.emit(Event::Yarn),
                 Action::Turn => self.orbit.borrow_mut().turn(),
                 Action::Preferences => self.emit(Event::Preferences),
-                Action::Stroke => self.emit(Event::Stroke),
+                Action::Stroke => self.emit(Event::Stroke(Zone::Head)),
                 Action::Sleep => self.emit(Event::Sleep),
                 Action::Roll => self.emit(Event::Roll),
+                Action::QuietFor(minutes) => {
+                    let mut s = self.settings.get();
+                    s.quiet_for(minutes, depet::config::unix_seconds());
+                    self.configure(s);
+                }
                 Action::SetMode(mode) => {
                     if mode == Mode::Quiet && !tray.ready() {
                         return;
@@ -388,6 +436,7 @@ impl Native {
                     let mut settings = self.settings.get();
                     settings.select(mode);
                     self.settings.set(settings);
+                    self.yielding.set(false);
                     self.set_pass(mode == Mode::Quiet);
                     self.transition(Visibility::reveal);
                 }
@@ -396,9 +445,8 @@ impl Native {
                 }
                 Action::TogglePass => {
                     self.restore_mode();
-                    let pass =
-                        GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT != 0;
-                    self.set_pass(!pass);
+                    self.yielding.set(false);
+                    self.set_pass(!self.manual_pass.get());
                     self.transition(Visibility::reveal);
                 }
                 Action::Exit => {
@@ -409,15 +457,11 @@ impl Native {
                 }
                 Action::Restore | Action::Recall | Action::ToggleVisibility => {
                     self.restore_mode();
+                    self.yielding.set(false);
                     self.set_pass(false);
                     if action == Action::Recall {
                         self.orbit.replace(Orbit::default());
-                        let mut cursor = POINT::default();
-                        if !self.probe {
-                            self.emit(Event::Recall);
-                        } else if GetCursorPos(&mut cursor) != 0 {
-                            self.center(cursor);
-                        }
+                        self.emit(Event::Recall);
                     } else if action == Action::Restore {
                         self.emit(Event::Restore);
                     }
@@ -429,6 +473,12 @@ impl Native {
 
     pub fn dragging(&self) -> bool {
         self.drag.get().is_some_and(|drag| drag.moving) && !self.orbit.borrow().grabbed()
+    }
+
+    fn zone(&self, at: [f32; 2]) -> Zone {
+        self.presented
+            .get()
+            .map_or(Zone::Head, |(rig, yaw)| Model::touch_zone(&rig, yaw, at))
     }
 
     fn dpi_scale(&self) -> f32 {
@@ -459,7 +509,8 @@ impl Native {
                 rect.right - rect.left,
                 self.dpi_scale(),
             )));
-            if turn && !self.probe && self.tray.is_some() {
+            self.wake_up();
+            if turn && self.role == Role::Pet {
                 self.orbit.borrow_mut().start_grab(press.x);
                 self.last_click.set(None);
                 self.rubbing.set(None);
@@ -477,6 +528,7 @@ impl Native {
 
     fn cancel(&self) {
         if self.drag.take().is_some() {
+            self.wake_up();
             self.orbit.borrow_mut().release();
             self.trail.replace(Trail::default());
             unsafe {
@@ -505,10 +557,14 @@ impl Native {
             };
             let released = up || GetAsyncKeyState(button as i32) >= 0;
             let cursor = [point.x, point.y];
+            let started = drag.moving;
             if self.orbit.borrow().grabbed() {
                 drag.target(cursor, drag.side);
                 self.drag.set(Some(drag));
                 if drag.moving {
+                    if !started {
+                        self.wake_up();
+                    }
                     self.orbit.borrow_mut().drag(cursor[0], drag.side);
                 } else if released {
                     self.orbit.replace(Orbit::default());
@@ -523,20 +579,20 @@ impl Native {
             // Use the monitor under the grab point even while the majority
             // of the window is still on another DPI. The grab is normalized
             // to its original size, so repeated crossings cannot drift.
-            let side = if self.tray.is_some() && !self.probe {
-                Screen::resolve(cursor, self.settings.get().zoom).map_or(drag.side, Screen::side)
+            let side = if self.role == Role::Pet {
+                Screen::for_pet(cursor, self.settings.get()).map_or(drag.side, Screen::side)
             } else {
                 drag.side
             };
             let target = drag.target(cursor, side);
+            if !started && drag.moving {
+                self.wake_up();
+            }
             self.drag.set(Some(drag));
             if released {
                 let velocity = self.trail.borrow().velocity();
                 self.cancel();
                 if !drag.moving {
-                    if self.probe {
-                        self.golden.set(!self.golden.get());
-                    }
                     let double =
                         self.last_click
                             .replace(Some((now, cursor)))
@@ -548,18 +604,16 @@ impl Native {
                     if double {
                         self.last_click.set(None);
                     }
-                    self.emit(if double { Event::Jump } else { Event::Tap });
-                } else if let Some([x, y]) = target
-                    && !self.probe
-                {
+                    self.emit(if double {
+                        Event::Jump
+                    } else {
+                        Event::Tap(self.zone(drag.offset))
+                    });
+                } else if let Some([x, y]) = target {
                     self.last_click.set(None);
-                    let scale = side as f32 / depet::model::SIDE;
                     self.emit(Event::Release {
                         cursor,
-                        anchor: [
-                            x + side / 2,
-                            y + (crate::screen::FOOT * scale).round() as i32,
-                        ],
+                        placement: Placement { x, y, side },
                         velocity,
                     });
                 }
@@ -570,15 +624,6 @@ impl Native {
                     self.cancel();
                     return;
                 }
-                let [x, y] = if released && self.probe {
-                    clamp_to_work_area(
-                        point,
-                        [x, y],
-                        [rect.right - rect.left, rect.bottom - rect.top],
-                    )
-                } else {
-                    [x, y]
-                };
                 let resize = rect.right - rect.left != side;
                 if (rect.left, rect.top) != (x, y) || resize {
                     SetWindowPos(
@@ -606,40 +651,24 @@ impl Native {
                     self.cancel();
                 }
                 ShowWindow(self.hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
+                self.wake_up();
             },
-            OVERLAY if self.tray.is_none() => {
+            OVERLAY if self.role == Role::Yarn => {
                 if wp == 0 || lp != 0 {
                     self.cancel();
                 }
                 self.set_pass(lp != 0);
                 unsafe {
-                    if wp != 0 && self.background {
-                        SetWindowPos(
-                            self.hwnd,
-                            HWND_BOTTOM,
-                            0,
-                            0,
-                            0,
-                            0,
-                            SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                        );
-                    } else {
-                        ShowWindow(self.hwnd, if wp == 0 { SW_HIDE } else { SW_SHOWNOACTIVATE });
-                    }
+                    ShowWindow(self.hwnd, if wp == 0 { SW_HIDE } else { SW_SHOWNOACTIVATE });
                 }
             }
+            AUTO_STYLE => self.apply_style(),
             APPLY => {
                 if wp != 0 {
                     self.cancel();
                 }
                 self.set_pass(wp != 0);
-                let z = if self.background {
-                    HWND_BOTTOM
-                } else if self.settings.get().topmost {
-                    HWND_TOPMOST
-                } else {
-                    HWND_NOTOPMOST
-                };
+                let z = z_order(self.settings.get().topmost);
                 unsafe {
                     SetWindowPos(
                         self.hwnd,
@@ -667,7 +696,7 @@ impl Native {
             WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => self.cancel(),
             WM_RBUTTONUP | WM_CONTEXTMENU => {
                 self.cancel();
-                if self.tray.is_none() {
+                if self.role == Role::Yarn {
                     self.emit(Event::Yarn);
                 } else if let Some(action) = self.tray.as_ref().and_then(Tray::popup) {
                     self.act(action);
@@ -695,7 +724,7 @@ impl Native {
                 {
                     shadow.hide();
                 }
-                if !self.probe && self.tray.is_some() {
+                if self.role == Role::Pet {
                     match (msg, wp as u32) {
                         (WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK) => {
                             self.transition(|v| v.lock(true))
@@ -711,12 +740,20 @@ impl Native {
                         _ => {}
                     }
                 }
-                // Three deliberate direction changes over the head produce a purr.
+                // Wake at the start of a hover, never for every raw mouse sample.
+                // Three deliberate direction changes produce a purr.
                 if msg == WM_MOUSEMOVE
-                    && !self.probe
+                    && self.role == Role::Pet
                     && let Some([x, _]) = crate::screen::cursor()
                 {
                     let now = Instant::now();
+                    if self
+                        .last_hover
+                        .replace(Some(now))
+                        .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(140))
+                    {
+                        self.wake_up();
+                    }
                     let (at, anchor, sign, n) = self.rubbing.get().unwrap_or((now, x, 0, 0));
                     if now.duration_since(at).as_millis() > 750 || self.rubbing.get().is_none() {
                         self.rubbing.set(Some((now, x, 0, 0)));
@@ -724,7 +761,11 @@ impl Native {
                         let dir = (x - anchor).signum();
                         let changes = n + u8::from(sign != 0 && sign != dir);
                         if changes >= 3 {
-                            self.emit(Event::Stroke);
+                            let at = self.position().map_or([0.5; 2], |p| {
+                                [lp as i16 as f32, (lp >> 16) as i16 as f32]
+                                    .map(|v| v / p.side.max(1) as f32)
+                            });
+                            self.emit(Event::Stroke(self.zone(at)));
                             self.rubbing.set(None);
                         } else {
                             self.rubbing.set(Some((now, x, dir, changes)));
@@ -732,6 +773,7 @@ impl Native {
                     }
                 } else if msg == windows_sys::Win32::UI::Controls::WM_MOUSELEAVE {
                     self.rubbing.set(None);
+                    self.last_hover.set(None);
                 }
                 if msg == WM_DESTROY && self.hotkey.replace(false) {
                     unsafe {
@@ -755,27 +797,6 @@ impl Native {
         }
         Some(0)
     }
-}
-
-fn work_area(cursor: POINT) -> Option<RECT> {
-    let mut info = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    unsafe {
-        let monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
-        (GetMonitorInfoW(monitor, &mut info) != 0).then_some(info.rcWork)
-    }
-}
-
-fn clamp_to_work_area(cursor: POINT, origin: [i32; 2], size: [i32; 2]) -> [i32; 2] {
-    let Some(area) = work_area(cursor) else {
-        return origin;
-    };
-    [
-        origin[0].clamp(area.left, (area.right - size[0]).max(area.left)),
-        origin[1].clamp(area.top, (area.bottom - size[1]).max(area.top)),
-    ]
 }
 
 unsafe extern "system" fn subclass(

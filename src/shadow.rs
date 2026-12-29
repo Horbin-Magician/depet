@@ -26,6 +26,7 @@ struct Surface {
     bitmap: HBITMAP,
     old: HGDIOBJ,
     pixels: *mut u32,
+    dirty: [usize; 4],
 }
 
 impl Surface {
@@ -72,6 +73,7 @@ impl Surface {
                 bitmap,
                 old,
                 pixels: pixels.cast(),
+                dirty: [0, 0, side as usize, side as usize],
             })
         }
     }
@@ -83,6 +85,7 @@ impl Surface {
         opacity: u8,
         bgra: &[u8],
         below: Option<&[u8]>,
+        bounds: [usize; 4],
     ) -> bool {
         let side = self.side;
         if bgra.len() != 4 * (side * side) as usize {
@@ -100,14 +103,10 @@ impl Surface {
             let dst = std::slice::from_raw_parts_mut(self.pixels, (side * side) as usize);
             if let Some(extra) = below.filter(|bytes| bytes.len() == bgra.len()) {
                 bytemuck::cast_slice_mut::<u32, u8>(dst).copy_from_slice(extra);
+                self.dirty = [0, 0, side as usize, side as usize];
             } else {
-                for (out, pixel) in dst.iter_mut().zip(bgra.as_chunks::<4>().0) {
-                    *out = if effect(pixel) {
-                        u32::from(pixel[3]) << 24
-                    } else {
-                        0
-                    };
-                }
+                write_shadow(dst, bgra, side as usize, self.dirty, bounds);
+                self.dirty = bounds;
             }
             UpdateLayeredWindow(
                 hwnd,
@@ -123,6 +122,43 @@ impl Surface {
         }
     }
 }
+
+fn write_shadow(
+    dst: &mut [u32],
+    bgra: &[u8],
+    side: usize,
+    previous: [usize; 4],
+    current: [usize; 4],
+) {
+    let [l, t, r, b] = previous;
+    let [x0, y0, x1, y1] = current;
+    // Erase only those strips of the last projection no longer covered.
+    for y in t..b {
+        let row = &mut dst[y * side..(y + 1) * side];
+        if y < y0 || y >= y1 || r <= x0 || l >= x1 {
+            row[l..r].fill(0);
+        } else {
+            if l < x0 {
+                row[l..x0].fill(0);
+            }
+            if x1 < r {
+                row[x1..r].fill(0);
+            }
+        }
+    }
+    let pixels = bgra.as_chunks::<4>().0;
+    for y in y0..y1 {
+        let range = y * side + x0..y * side + x1;
+        for (out, pixel) in dst[range.clone()].iter_mut().zip(&pixels[range]) {
+            *out = if effect(pixel) {
+                u32::from(pixel[3]) << 24
+            } else {
+                0
+            };
+        }
+    }
+}
+
 impl Drop for Surface {
     fn drop(&mut self) {
         unsafe {
@@ -157,7 +193,10 @@ impl Shadow {
                 ptr::null(),
             )
         };
-        (!hwnd.is_null()).then(|| Self {
+        if hwnd.is_null() {
+            return None;
+        }
+        Some(Self {
             hwnd,
             shown: Cell::new(false),
             surface: RefCell::default(),
@@ -179,6 +218,7 @@ impl Shadow {
         opacity: u8,
         bgra: &[u8],
         below: Option<&[u8]>,
+        bounds: [usize; 4],
     ) -> bool {
         let Ok(mut slot) = self.surface.try_borrow_mut() else {
             return self.shown.get();
@@ -188,7 +228,7 @@ impl Shadow {
         }
         let drawn = slot
             .as_mut()
-            .is_some_and(|s| s.draw(self.hwnd, at, opacity, bgra, below));
+            .is_some_and(|s| s.draw(self.hwnd, at, opacity, bgra, below, bounds));
         drop(slot);
         if !drawn {
             self.hide();
@@ -219,6 +259,43 @@ impl Drop for Shadow {
     fn drop(&mut self) {
         unsafe {
             DestroyWindow(self.hwnd);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_shadow;
+
+    #[test]
+    fn partial_shadow_update_erases_old_edges_and_full_frame_marks() {
+        let mut dst = vec![u32::MAX; 100];
+        let mut last = [0, 0, 10, 10];
+        for bounds in [
+            [2, 2, 9, 7],
+            [0, 0, 4, 4],
+            [7, 8, 10, 10],
+            [2, 1, 6, 8],
+            [1, 0, 9, 10],
+            [3, 4, 3, 4],
+        ] {
+            let [l, t, r, b] = bounds;
+            let mut pixels = [0u8; 400];
+            let mut expected = vec![0; 100];
+            for y in t..b {
+                for x in l..r {
+                    let i = y * 10 + x;
+                    pixels[4 * i + 3] = 85;
+                    if i % 3 == 0 {
+                        pixels[4 * i] = 5;
+                    } else {
+                        expected[i] = 85 << 24;
+                    }
+                }
+            }
+            write_shadow(&mut dst, &pixels, 10, last, bounds);
+            assert_eq!(dst, expected);
+            last = bounds;
         }
     }
 }

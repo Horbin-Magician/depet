@@ -1,10 +1,9 @@
 //! Fullscreen decisions use only window geometry, process id and shell class.
-//! The three independent reasons to hide never undo each other.
-use crate::screen::Screen;
+//! The independent reasons to hide never undo each other.
+use crate::screen::{Screen, monitor_at};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::{
     Foundation::{POINT, RECT},
-    Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
     UI::WindowsAndMessaging::*,
 };
 
@@ -98,12 +97,7 @@ pub fn fullscreen(screen: Screen) -> bool {
             x: l + (r - l) / 2,
             y: t + (b - t) / 2,
         };
-        let monitor = MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST);
-        let mut info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if GetMonitorInfoW(monitor, &mut info) == 0 || !fills(bounds, info.rcMonitor) {
+        if !monitor_at(center).is_some_and(|(_, info)| fills(bounds, info.rcMonitor)) {
             return false;
         }
         let mut class = [0u16; 64];

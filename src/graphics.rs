@@ -1,6 +1,7 @@
 //! One GPU context for the pet, transient toy and preferences portrait.
 use crate::effects::Effects;
 use depet::{
+    config::Power,
     model::{Model, Renderer, SurfaceBuffer},
     rig::Rig,
 };
@@ -17,7 +18,8 @@ pub enum Sprite<'a> {
 
 pub struct Painted {
     pub image: Arc<RenderImage>,
-    pub below: Option<Vec<u8>>,
+    pub has_marks: bool,
+    pub bounds: [usize; 4],
 }
 
 struct Pipeline {
@@ -41,7 +43,13 @@ impl Pipeline {
         })
     }
 
-    fn paint(&mut self, sprite: Sprite<'_>, side: u32) -> Result<Painted> {
+    fn paint(
+        &mut self,
+        sprite: Sprite<'_>,
+        side: u32,
+        marks: &mut Vec<u8>,
+        power: Power,
+    ) -> Result<Painted> {
         let model = &mut self.model;
         let slot = match sprite {
             Sprite::Kitten(r, angle) => {
@@ -57,21 +65,30 @@ impl Pipeline {
                 2
             }
         };
-        let mut bgra = self
-            .renderer
-            .draw_premultiplied(&mut self.surfaces[slot], model, side)?;
-        let below = if slot == 0 {
-            model
+        let conserve = slot == 0 && self.renderer.is_software() && power != Power::Smooth;
+        let mut bgra =
+            self.renderer
+                .draw_desktop(&mut self.surfaces[slot], model, side, conserve)?;
+        let surface = &self.surfaces[slot];
+        let bounds = surface.bounds();
+        let has_marks = slot == 0
+            && model
                 .reaction(side)
-                .and_then(|r| self.effects.as_ref()?.paint(r, side, &mut bgra))
-        } else {
-            None
-        };
-        Renderer::straighten(&mut bgra);
+                .and_then(|r| {
+                    self.effects
+                        .as_ref()?
+                        .paint(r, side, &mut bgra, marks, bounds)
+                })
+                .is_some();
+        surface.straighten(&mut bgra);
         let pixels =
             image::RgbaImage::from_raw(side, side, bgra).expect("D3D11 returns one packed frame");
         let image = Arc::new(RenderImage::new([image::Frame::new(pixels)]));
-        Ok(Painted { image, below })
+        Ok(Painted {
+            image,
+            has_marks,
+            bounds,
+        })
     }
 }
 
@@ -82,9 +99,18 @@ impl Graphics {
     pub fn new(software: bool) -> Result<Self> {
         Ok(Self(Rc::new(RefCell::new(Pipeline::new(software)?))))
     }
-    pub fn paint(&self, sprite: Sprite<'_>, side: u32) -> Result<Painted> {
+    pub fn is_software(&self) -> bool {
+        self.0.borrow().renderer.is_software()
+    }
+    pub fn paint(
+        &self,
+        sprite: Sprite<'_>,
+        side: u32,
+        marks: &mut Vec<u8>,
+        power: Power,
+    ) -> Result<Painted> {
         let mut pipeline = self.0.borrow_mut();
-        match pipeline.paint(sprite, side) {
+        match pipeline.paint(sprite, side, marks, power) {
             Ok(image) => Ok(image),
             Err(error) => {
                 // All resources belong to the same device. Recreate the three
@@ -93,10 +119,13 @@ impl Graphics {
                     return Err(error);
                 }
                 let mut replacement = Pipeline::new(pipeline.renderer.is_software())?;
-                let image = replacement.paint(sprite, side).or_else(|_| {
-                    replacement = Pipeline::new(true)?;
-                    replacement.paint(sprite, side)
-                })?;
+                let image = match replacement.paint(sprite, side, marks, power) {
+                    Err(_) if !replacement.renderer.is_software() => {
+                        replacement = Pipeline::new(true)?;
+                        replacement.paint(sprite, side, marks, power)?
+                    }
+                    result => result?,
+                };
                 *pipeline = replacement;
                 Ok(image)
             }

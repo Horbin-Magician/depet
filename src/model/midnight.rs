@@ -469,7 +469,7 @@ impl Frame {
             head_u: camera.direction(up).extend(0.).to_array(),
             fur,
             fur2: color(0x2a2a2a),
-            eye: color(if rig.golden { 0xe5b437 } else { 0x82ffe0 }),
+            eye: color(0xe5b437),
             pupil: color(0x050505),
             outline: color(0xfafaf7),
             inner: color(0x161616),

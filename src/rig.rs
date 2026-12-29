@@ -17,7 +17,6 @@ pub struct Rig {
     pub(crate) heading: f32,
     pub(crate) eyes: Eyes,
     pub(crate) age: f32,
-    pub(crate) golden: bool,
     pub(crate) shadow: f32,
     velocity: Pose,
     pub(crate) action: Action,
@@ -67,7 +66,6 @@ impl Rig {
             heading,
             eyes: motion.eyes(),
             age: t,
-            golden: true,
             shadow: 1.,
             velocity: Pose::default(),
             action,
@@ -97,12 +95,6 @@ impl Rig {
             Action::Chase => smooth(t / 2.75) * TAU * 2.,
             _ => 0.,
         }
-    }
-    pub fn probe(&mut self, dt: f32, golden: bool, held: bool) {
-        let action = if held { Action::Held } else { Action::Watch };
-        *self = Self::still(action, (self.age + dt).rem_euclid(3600.), DEFAULT_HEADING);
-        self.golden = golden;
-        self.shadow = 0.;
     }
 
     fn transition(&mut self, next: Action) {

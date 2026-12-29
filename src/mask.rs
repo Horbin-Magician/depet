@@ -12,23 +12,42 @@ pub struct Mask {
 }
 
 impl Mask {
-    pub fn from_bgra(bgra: &[u8], side: usize, separate_effects: bool) -> Self {
+    #[cfg(test)]
+    pub fn from_test(pixels: &[u8], side: usize) -> Self {
+        let mut result = Self::default();
+        result.update(pixels, side, true, [0, 0, side, side]);
+        result
+    }
+
+    pub fn update(
+        &mut self,
+        bgra: &[u8],
+        side: usize,
+        separate_effects: bool,
+        [x0, y0, x1, y1]: [usize; 4],
+    ) {
         let visible = |p: &[u8; 4]| p[3] != 0 && !(separate_effects && crate::shadow::effect(p));
         assert!(side > 0 && side <= 4096 && bgra.len() == side * side * 4);
-        let mut data = Vec::with_capacity(2 + side * 2);
+        let data = &mut self.data;
+        data.clear();
+        data.reserve(2 + side * 2);
         data.extend_from_slice(&[[0; 4]; 2]);
         let [mut left, mut top, mut right, mut bottom] = [side, side, 0, 0];
-        for (y, row) in bgra.as_chunks::<4>().0.chunks_exact(side).enumerate() {
-            let mut x = 0;
-            while x < side {
-                while x < side && !visible(&row[x]) {
+        let pixels = bgra.as_chunks::<4>().0;
+        let mut last_band = 2;
+        for y in y0..y1 {
+            let current = data.len();
+            let row = &pixels[y * side..y * side + x1];
+            let mut x = x0;
+            while x < x1 {
+                while x < x1 && !visible(&row[x]) {
                     x += 1;
                 }
-                if x == side {
+                if x == x1 {
                     break;
                 }
                 let start = x;
-                while x < side && visible(&row[x]) {
+                while x < x1 && visible(&row[x]) {
                     x += 1;
                 }
                 data.push([start as i32, y as i32, x as i32, y as i32 + 1]);
@@ -36,6 +55,24 @@ impl Mask {
                 right = right.max(x);
                 top = top.min(y);
                 bottom = y + 1;
+            }
+            // A Win32 region is a sequence of non-overlapping horizontal
+            // bands. Extend a band only if every span in both rows matches,
+            // preserving holes and the required left-to-right ordering.
+            let count = data.len() - current;
+            if count > 0
+                && current - last_band == count
+                && data[last_band..current]
+                    .iter()
+                    .zip(&data[current..])
+                    .all(|(a, b)| a[0] == b[0] && a[2] == b[2])
+            {
+                for rect in &mut data[last_band..current] {
+                    rect[3] = y as i32 + 1;
+                }
+                data.truncate(current);
+            } else {
+                last_band = current;
             }
         }
         let count = data.len() as i32 - 2;
@@ -48,7 +85,6 @@ impl Mask {
         if count > 0 {
             data[1] = [left as i32, top as i32, right as i32, bottom as i32];
         }
-        Self { data }
     }
     pub fn region(&self) -> HRGN {
         const {
@@ -80,12 +116,40 @@ mod tests {
     use windows_sys::Win32::Graphics::Gdi::{DeleteObject, PtInRegion};
 
     #[test]
+    fn repeated_spans_merge_without_bridging_horizontal_or_vertical_gaps() {
+        let mut pixels = [0u8; 8 * 8 * 4];
+        for y in [1, 2, 3, 5, 6] {
+            for x in [1, 2, 5, 6] {
+                pixels[(y * 8 + x) * 4 + 3] = 255;
+            }
+        }
+        let mut mask = Mask::default();
+        mask.update(&pixels, 8, false, [1, 1, 7, 7]);
+        assert_eq!(
+            &mask.data[2..],
+            &[[1, 1, 3, 4], [5, 1, 7, 4], [1, 5, 3, 7], [5, 5, 7, 7]]
+        );
+        let region = mask.region();
+        assert!(!region.is_null());
+        for i in 0..64 {
+            assert_eq!(
+                unsafe { PtInRegion(region, i % 8, i / 8) } != 0,
+                pixels[i as usize * 4 + 3] != 0
+            );
+        }
+        unsafe {
+            DeleteObject(region);
+        }
+    }
+    #[test]
     fn holes_partial_coverage_and_last_pixel() {
         let mut pixels = vec![0; 4 * 4 * 4];
         for i in [0, 1, 3, 7, 9, 10, 15] {
             pixels[i * 4 + 3] = 64;
         }
-        let region = Mask::from_bgra(&pixels, 4, false).region();
+        let mut mask = Mask::default();
+        mask.update(&pixels, 4, false, [0, 0, 4, 4]);
+        let region = mask.region();
         assert!(!region.is_null());
         for i in 0..16 {
             assert_eq!(
@@ -98,17 +162,56 @@ mod tests {
         }
     }
     #[test]
+    fn projected_paws_track_the_floor_and_hang_below_a_ledge() {
+        use depet::behavior::Action::*;
+        let mut gpu = Renderer::software().unwrap();
+        let mut buffer = SurfaceBuffer::default();
+        let mut model = Model::default();
+        for (action, heading) in [
+            (Watch, -2.35),
+            (Sit, -2.35),
+            (Loaf, -2.35),
+            (Walk, 0.),
+            (Run, 0.),
+            (Bat, 0.),
+            (Drape, -1.38),
+        ] {
+            let mut extent = [180f32, 0.];
+            for i in 0..16 {
+                model.kitten(&Rig::still(action, 0.31 + i as f32 * 0.12, heading), 0.);
+                let bgra = gpu.draw(&mut buffer, &model, 360).unwrap();
+                let mask = Mask::from_test(&bgra, 360);
+                let bottom = mask.data[1][3] as f32 / 2.;
+                extent[0] = extent[0].min(bottom);
+                extent[1] = extent[1].max(bottom);
+            }
+            let foot = depet::model::FOOT;
+            let [low, high] = extent;
+            match action {
+                Drape => assert!(low >= foot + 8. && high < foot + 20.),
+                Run => assert!(low >= foot - 9. && high >= foot - 4. && high <= foot + 1.),
+                _ => assert!(
+                    low >= foot - 4. && high <= foot + 1.,
+                    "{action:?} bottom {extent:?}"
+                ),
+            }
+        }
+    }
+
+    #[test]
     fn d3d_pixels_and_gdi_region_match_after_turn_and_resize() {
         let mut gpu = Renderer::software().unwrap();
         let mut buffer = SurfaceBuffer::default();
         let mut model = Model::default();
+        let mut mask = Mask::default();
         for (i, size) in [90, 180, 225, 270, 360].into_iter().enumerate() {
             model.kitten(
                 &Rig::still(depet::behavior::Action::Watch, i as f32, -2.3),
                 i as f32 * 1.4,
             );
             let bgra = gpu.draw(&mut buffer, &model, size).unwrap();
-            let region = Mask::from_bgra(&bgra, size as usize, false).region();
+            mask.update(&bgra, size as usize, false, buffer.bounds());
+            let region = mask.region();
             assert!(!region.is_null());
             for (i, p) in bgra.as_chunks::<4>().0.iter().enumerate() {
                 let (x, y) = ((i as u32 % size) as i32, (i as u32 / size) as i32);

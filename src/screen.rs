@@ -1,10 +1,13 @@
 //! Screen pixels on one side of this module, local logical pet units on the other.
-pub use depet::model::FOOT;
-use depet::model::SIDE;
+use depet::config::Settings;
+use depet::model::{FOOT, SIDE};
 use depet::physics::{Body, PET_MARGIN, World};
 use windows_sys::Win32::{
-    Foundation::{POINT, RECT},
-    Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
+    Foundation::{LPARAM, POINT, RECT},
+    Graphics::Gdi::{
+        EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+        MonitorFromPoint,
+    },
     UI::{
         HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
         WindowsAndMessaging::GetCursorPos,
@@ -29,16 +32,72 @@ pub fn cursor() -> Option<[i32; 2]> {
     (unsafe { GetCursorPos(&mut point) } != 0).then_some([point.x, point.y])
 }
 
+pub fn monitor_at(point: POINT) -> Option<(HMONITOR, MONITORINFO)> {
+    let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    (unsafe { GetMonitorInfoW(monitor, &mut info) } != 0).then_some((monitor, info))
+}
+
 impl Screen {
-    pub fn resolve(at: [i32; 2], zoom: u16) -> Option<Self> {
-        let m = unsafe { MonitorFromPoint(POINT { x: at[0], y: at[1] }, MONITOR_DEFAULTTONEAREST) };
-        let mut info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if unsafe { GetMonitorInfoW(m, &mut info) } == 0 {
-            return None;
+    pub fn for_pet(at: [i32; 2], settings: Settings) -> Option<Self> {
+        Some(Self::resolve(at, settings.zoom)?.constrained(at[0], settings))
+    }
+
+    // Restrict the simulation itself, not just rendering. Walking, yaw,
+    // toys and air collisions share one contiguous safe work area.
+    fn constrained(mut self, x: i32, settings: Settings) -> Self {
+        if !settings.restricted() {
+            return self;
         }
+        let [l, _, r, _] = self.work;
+        let px = |p: u8| l + ((r - l) as f32 * p as f32 / 100.).round() as i32;
+        if let Some([a, b]) = settings
+            .lanes()
+            .into_iter()
+            .filter(|[a, b]| b - a >= 10)
+            .map(|[a, b]| [px(a), px(b)])
+            .min_by_key(|&[a, b]| x.abs_diff(x.clamp(a, b)))
+        {
+            self.work[0] = a;
+            self.work[2] = b;
+            self.scale = self.scale.min(((b - a) as f32 / SIDE).max(0.1));
+        }
+        self
+    }
+
+    pub fn all(zoom: u16) -> Vec<Self> {
+        unsafe extern "system" fn visit(_: HMONITOR, _: HDC, rect: *mut RECT, data: LPARAM) -> i32 {
+            // The vector is local to this synchronous enumeration.
+            unsafe {
+                let r = *rect;
+                let centers = &mut *(data as *mut Vec<[i32; 2]>);
+                centers.push([
+                    r.left + (r.right - r.left) / 2,
+                    r.top + (r.bottom - r.top) / 2,
+                ]);
+            }
+            1
+        }
+        let mut centers = Vec::<[i32; 2]>::new();
+        unsafe {
+            EnumDisplayMonitors(
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                Some(visit),
+                (&raw mut centers) as LPARAM,
+            );
+        }
+        centers
+            .into_iter()
+            .filter_map(|p| Self::resolve(p, zoom))
+            .collect()
+    }
+
+    pub fn resolve(at: [i32; 2], zoom: u16) -> Option<Self> {
+        let (m, info) = monitor_at(POINT { x: at[0], y: at[1] })?;
         let mut x = 96;
         let mut y = 96;
         if unsafe { GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y) } != 0 {
@@ -50,7 +109,9 @@ impl Screen {
     fn from_rect(rect: RECT, zoom: u16, dpi: u32) -> Self {
         let work = [rect.left, rect.top, rect.right, rect.bottom];
         let limit = ((work[2] - work[0]) as f32 / SIDE).min((work[3] - work[1]) as f32 / FOOT);
-        let scale = (zoom as f32 * dpi as f32 / 9600.).min(limit).max(0.1);
+        let scale = (zoom as f32 * dpi as f32 / 9600.)
+            .min(limit)
+            .clamp(0.1, 4096. / SIDE);
         Self { work, scale }
     }
 
@@ -93,11 +154,27 @@ impl Screen {
         ]
     }
 
+    // The window side is rounded to pixels. Keep the original scale for the
+    // foot offset unless capture ended on a different DPI before resizing.
+    fn foot_offset(self, side: i32) -> i32 {
+        let scale = if side == self.side() {
+            self.scale
+        } else {
+            side as f32 / SIDE
+        };
+        (FOOT * scale).round() as i32
+    }
+
+    pub fn anchor(self, p: Placement) -> [i32; 2] {
+        [p.x + p.side / 2, p.y + self.foot_offset(p.side)]
+    }
+
     pub fn place(self, b: Body) -> Placement {
+        let side = self.side();
         Placement {
-            x: self.work[0] + ((b.x - SIDE * 0.5) * self.scale).round() as i32,
-            y: self.work[3] - ((b.y + FOOT) * self.scale).round() as i32,
-            side: self.side(),
+            x: self.location(b.x)[0] - side / 2,
+            y: self.work[3] - (b.y * self.scale).round() as i32 - self.foot_offset(side),
+            side,
         }
     }
 }
@@ -106,9 +183,40 @@ impl Screen {
 mod tests {
     use super::*;
     #[test]
+    fn exclusion_chooses_a_safe_connected_strip_even_on_negative_origins() {
+        let wide = Screen {
+            work: [-2000, -280, 0, 1110],
+            scale: 2.,
+        };
+        let s = Settings {
+            exclude: true,
+            activity_range: [10, 85],
+            forbidden: [35, 65],
+            ..Settings::default()
+        };
+        let left = wide.constrained(-1550, s);
+        let right = wide.constrained(-550, s);
+        assert_eq!(left.work, [-1800, -280, -1300, 1110]);
+        assert_eq!(right.work, [-700, -280, -300, 1110]);
+        assert_eq!(wide.constrained(-880, s), right);
+        let narrow = wide.constrained(
+            -1800,
+            Settings {
+                activity_range: [0, 10],
+                ..s
+            },
+        );
+        assert!(narrow.world().width >= SIDE - 0.01);
+        for at in [left, right, narrow] {
+            let pos = at.location(at.start_x(Some([-1100, 0])));
+            assert!(at.contains(pos));
+            assert!(!(-1300..-700).contains(&pos[0]));
+        }
+    }
+    #[test]
     fn anchor_survives_negative_origin_dpi_and_taskbar() {
         for dpi in [96, 120, 144, 192] {
-            for zoom in [50, 100, 150, 300] {
+            for zoom in 50..=300 {
                 let s = Screen::from_rect(
                     RECT {
                         left: -1920,
@@ -120,7 +228,7 @@ mod tests {
                     dpi,
                 );
                 let p = s.place(Body::new(200., 0.));
-                assert_eq!(p.y + (FOOT * s.scale).round() as i32, 820);
+                assert_eq!(s.anchor(p), [s.location(200.)[0], 820]);
                 assert!((s.local(s.location(200.))[0] - 200.).abs() <= 1.);
             }
         }
