@@ -1,7 +1,7 @@
 //! Deterministic pet simulation. No OS time or handles; tests advance it directly.
 use crate::{
     config::{Mode, Settings},
-    physics::{Body, STEP, World},
+    physics::{Body, PET_MARGIN, STEP, World},
 };
 use rand::{Rng, SeedableRng, rngs::SmallRng};
 
@@ -63,7 +63,7 @@ pub struct Pet {
 impl Pet {
     pub fn new(world: World, x: f32, mode: Mode, seed: u64) -> Self {
         let mut body = Body::new(x, 112.);
-        body.confine(world, 87., 134.);
+        body.confine(world, PET_MARGIN, 134.);
         body.launch([0., 0.], 1);
         Self {
             body,
@@ -97,9 +97,15 @@ impl Pet {
 
     pub fn resize(&mut self, world: World, x: f32) {
         self.body.x = x;
-        self.body.confine(world, 87., 134.);
-        self.goal = world.limit(self.goal * world.width / self.world.width.max(1.), 87.);
-        self.stay_at = world.limit(self.stay_at * world.width / self.world.width.max(1.), 87.);
+        self.body.confine(world, PET_MARGIN, 134.);
+        self.goal = world.limit(
+            self.goal * world.width / self.world.width.max(1.),
+            PET_MARGIN,
+        );
+        self.stay_at = world.limit(
+            self.stay_at * world.width / self.world.width.max(1.),
+            PET_MARGIN,
+        );
         if let Some(ball) = &mut self.ball {
             ball.x *= world.width / self.world.width.max(1.);
             ball.confine(world, 17., 34.);
@@ -164,7 +170,7 @@ impl Pet {
 
     pub fn drop_at(&mut self, x: f32, y: f32, velocity: [f32; 2]) {
         self.body = Body::new(x, y);
-        self.body.confine(self.world, 87., 134.);
+        self.body.confine(self.world, PET_MARGIN, 134.);
         self.body.launch(velocity, 1);
         self.stay_at = self.body.x;
         self.resume = 3.;
@@ -301,7 +307,7 @@ impl Pet {
     }
 
     fn walk_to(&mut self, x: f32, run: bool) {
-        self.goal = self.world.limit(x, 87.);
+        self.goal = self.world.limit(x, PET_MARGIN);
         if (self.body.x - self.goal).abs() < 3. {
             self.rest();
             return;
@@ -313,29 +319,39 @@ impl Pet {
     }
 
     fn play(&mut self) {
-        let Some(mut ball) = self.ball else {
+        let Some(ball) = self.ball else {
             return;
         };
         let dx = ball.x - self.body.x;
-        if dx.abs() > 75. {
-            self.walk_to(ball.x - dx.signum() * 52., dx.abs() > 210.);
-        } else if ball.y < 50. && self.paw_delay <= 0. {
-            let sign = if self.body.x < 190. {
-                1.
-            } else if self.body.x > self.world.width - 190. {
-                -1.
-            } else {
-                dx.signum()
-            };
-            self.direction = sign;
-            let speed = self.rng.random_range(220.0..420.);
-            ball.launch([speed * sign, self.rng.random_range(175.0..310.)], 3);
-            self.ball = Some(ball);
-            self.paw_delay = 1.3;
+        // A stretched paw projects to about 31 units, the ball radius is 17.
+        if dx.abs() > 49. {
+            self.walk_to(ball.x - dx.signum() * 40., dx.abs() > 210.);
+        } else if ball.y < 30. && self.paw_delay <= 0. {
+            self.direction = dx.signum();
             self.start(Action::Bat, 0.42);
+            self.paw_delay = 1.3;
         } else if matches!(self.action, Action::Walk | Action::Run) {
             self.rest();
         }
+    }
+
+    fn hit_ball(&mut self) {
+        let Some(ball) = &mut self.ball else {
+            return;
+        };
+        // A quick throw can already be out of reach by the time the paw lands.
+        if (ball.x - self.body.x).abs() > 52. || ball.y > 36. {
+            return;
+        }
+        let sign = if self.body.x < 190. {
+            1.
+        } else if self.body.x > self.world.width - 190. {
+            -1.
+        } else {
+            self.direction
+        };
+        let speed = self.rng.random_range(220.0..420.);
+        ball.launch([speed * sign, self.rng.random_range(175.0..310.)], 3);
     }
 
     fn step(&mut self, settings: &Settings, cursor: Option<[f32; 2]>) {
@@ -347,6 +363,10 @@ impl Pet {
         if let Some(ball) = &mut self.ball {
             ball.step(self.world, true);
             self.spin = (self.spin + ball.vx * STEP / 17.).rem_euclid(std::f32::consts::TAU);
+        }
+        // Start the impulse on the same frame as the projected impact lines.
+        if self.action == Action::Bat && self.elapsed >= 0.09 && self.elapsed - STEP < 0.09 {
+            self.hit_ball();
         }
         match self.action {
             Action::Held => return,
@@ -512,7 +532,7 @@ mod tests {
         assert!((p.body.x - 605.).abs() < 0.01);
         for _ in 0..240 {
             run(&mut p, &s, 1.);
-            assert!((87.0..=1113.).contains(&p.body.x));
+            assert!((PET_MARGIN..=1200. - PET_MARGIN).contains(&p.body.x));
         }
     }
     #[test]
@@ -587,7 +607,7 @@ mod tests {
             },
             400.,
         );
-        assert!(p.body.x <= 218. && p.body.y <= 22.);
+        assert!(p.body.x <= 305. - PET_MARGIN && p.body.y <= 22.);
     }
 
     #[test]

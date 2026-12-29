@@ -1,5 +1,7 @@
 //! Positions are relative to one monitor's work area, in unscaled pet units.
 //! x is the horizontal center, y the height of the feet above the ground.
+/// Midnight's body and curled tail at the default 72% projection.
+pub const PET_MARGIN: f32 = 64.;
 pub const STEP: f32 = 1. / 120.;
 const GRAVITY: f32 = 1800.;
 const MAX_SPEED: f32 = 1400.;
@@ -54,7 +56,7 @@ impl Body {
         let (radius, height, retention, bounce) = if ball {
             (17., 34., 0.80, 0.56)
         } else {
-            (87., 134., 0.33, 0.16)
+            (PET_MARGIN, 134., 0.33, 0.16)
         };
         let next = self.x + self.vx * STEP;
         let wall = world.limit(next, radius);
@@ -109,7 +111,7 @@ mod tests {
             if b.vy > 0. && b.y == 0. {
                 bounces += 1;
             }
-            assert!((87.0..=913.).contains(&b.x));
+            assert!((PET_MARGIN..=WORLD.width - PET_MARGIN).contains(&b.x));
         }
         assert_eq!(bounces, 1);
         assert_eq!((b.y, b.vx, b.vy), (0., 0., 0.));

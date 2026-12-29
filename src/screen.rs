@@ -1,7 +1,7 @@
 //! Screen pixels on one side of this module, local logical pet units on the other.
 pub use depet::model::FOOT;
 use depet::model::SIDE;
-use depet::physics::{Body, World};
+use depet::physics::{Body, PET_MARGIN, World};
 use windows_sys::Win32::{
     Foundation::{POINT, RECT},
     Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
@@ -83,7 +83,7 @@ impl Screen {
         let x = saved
             .filter(|&at| self.contains(at))
             .map_or(world.width * 0.74, |at| self.local(at)[0]);
-        world.limit(x, 87.)
+        world.limit(x, PET_MARGIN)
     }
 
     pub fn location(self, x: f32) -> [i32; 2] {
