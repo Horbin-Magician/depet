@@ -1,5 +1,5 @@
 use super::{Joint, Model, Surface, mesh::cubic};
-use crate::rig::Rig;
+use crate::{behavior::STRIDE, rig::Rig};
 use glam::{Quat, Vec3, vec3};
 use std::f32::consts::{PI, TAU};
 
@@ -149,15 +149,7 @@ impl Model {
         for front in [false, true] {
             let lead = if front { 1. } else { -1. };
             let angle = r.phase + if front == (side > 0.) { 0. } else { PI };
-            let swing = angle.sin();
-            // Stance covers half of the ground stride. A lifted paw comes
-            // forward on the opposite half, diagonally paired with its hind paw.
-            let z = if swing <= 0. {
-                16. * (2. * (angle.rem_euclid(TAU) - PI) / PI - 1.)
-            } else {
-                16. * angle.cos()
-            };
-            let lift = swing.max(0.) * (11. + 6. * r.running);
+            let (z, lift) = stride(angle, r.running);
             let bat = if front && side * r.side > 0. {
                 r.bat
             } else {
@@ -287,6 +279,17 @@ impl Model {
             (p, 7.7 - 1.5 * t)
         });
         self.mesh.stroke(root, &path, Surface::Coat, 20);
+    }
+}
+
+/// Position relative to the shoulder. During stance the leg sweeps back
+/// exactly as far as the body advances. The other diagonal pair swings ahead.
+pub(super) fn stride(angle: f32, run: f32) -> (f32, f32) {
+    let phase = angle.rem_euclid(TAU);
+    if phase < PI {
+        (-STRIDE * 0.25 * phase.cos(), (11. + 6. * run) * phase.sin())
+    } else {
+        (STRIDE * (0.25 - (phase - PI) / TAU), 0.)
     }
 }
 

@@ -5,6 +5,9 @@ use crate::{
 };
 use rand::{Rng, SeedableRng, rngs::SmallRng};
 
+/// Forward travel during a complete stride, in logical pet units.
+pub const STRIDE: f32 = 64.;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Sit,
@@ -443,8 +446,8 @@ impl Pet {
             let dist = delta.abs().min(speed * STEP);
             self.direction = delta.signum();
             self.body.x += dist * self.direction;
-            self.phase =
-                (self.phase + dist * std::f32::consts::TAU / 64.).rem_euclid(std::f32::consts::TAU);
+            self.phase = (self.phase + dist * std::f32::consts::TAU / STRIDE)
+                .rem_euclid(std::f32::consts::TAU);
             if delta.abs() <= dist {
                 self.rest();
             }

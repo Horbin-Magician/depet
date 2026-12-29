@@ -1,6 +1,23 @@
 use super::*;
 use std::f32::consts::{PI, TAU};
 
+#[test]
+fn paw_plants_without_skidding_through_the_stride_boundary() {
+    use super::kitten::stride;
+    use crate::behavior::STRIDE;
+    for run in [0., 0.5, 1.] {
+        for step in 0..=64 {
+            let travel = step as f32 * STRIDE / 128.;
+            let phase = PI + travel * TAU / STRIDE;
+            let (z, height) = stride(phase, run);
+            assert!((travel + z - STRIDE * 0.25).abs() < 0.001);
+            assert!(height < 0.001);
+        }
+        assert!(stride(PI * 0.5, run).1 >= 11.);
+        assert!((stride(TAU - 0.00001, run).0 - stride(0., run).0).abs() < 0.001);
+    }
+}
+
 fn check(m: &Model) {
     assert!(m.triangles() > 100);
     assert_eq!(m.mesh.indices.len() % 3, 0);
