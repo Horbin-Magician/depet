@@ -13,7 +13,7 @@ pub enum Sprite<'a> {
     Yarn(f32),
     Heart(f32),
     Dream,
-    Portrait,
+    Portrait(f32),
 }
 
 struct Pipeline {
@@ -54,13 +54,13 @@ impl Pipeline {
                 model.dream();
                 1
             }
-            Sprite::Portrait => {
+            Sprite::Portrait(angle) => {
                 model.kitten(
                     &Rig {
                         age: 0.6,
                         ..Default::default()
                     },
-                    0.,
+                    angle,
                 );
                 2
             }

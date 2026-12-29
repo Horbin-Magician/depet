@@ -16,6 +16,31 @@ Assert-Position ($r.Left-90) $r.Top
 $x-=90
 'PASS: real gravity, stable landing and focus'
 
+# Signal MK_SHIFT only to the test pet. The physical cursor ends half a
+# window away. Do not use global keyboard injection or change keyboard focus.
+function Send-ViewPress {
+    $center=[int]($side/2)*65536+[int]($side/2)
+    Assert-Pet ([PetInput]::PostMessageW($pet,0x201,5,$center)) 'Shift press'
+    Wait-Desktop 80
+    [void][PetInput]::PostMessageW($pet,0x202,4,$center)
+    Wait-Desktop 200
+    Assert-Position ($r.Left-90) $r.Top
+    Assert-Editor
+}
+Move-Pointer ($x+$side/2) $y
+Send-ViewPress
+Assert-Pet ([PetInput]::SilhouetteCenter($pet) -lt 0.48) 'drag turns pet towards the back'
+Move-Pointer $x $y
+Send-ViewPress
+Assert-Pet ([PetInput]::SilhouetteCenter($pet) -gt 0.52) 'Shift click returns to default camera'
+Invoke-Menu 4 -FromTray
+Wait-Desktop 1270
+Assert-Pet ([PetInput]::SilhouetteCenter($pet) -lt 0.48) 'tray rotates model'
+Wait-Desktop 1930
+Assert-Editor
+Assert-Pet ([PetInput]::SilhouetteCenter($pet) -gt 0.52) 'full turn completes'
+'PASS: manual 180 degree orbit, reset, tray turn, position and focus'
+
 Invoke-Menu 0
 Wait-Desktop 160
 $effect=[PetInput]::Other($proc.Id,$pet,12,($side/2))
@@ -95,7 +120,7 @@ Assert-Position ($r.Left-90) $r.Top
 'PASS: pet returned to the selected spot after play'
 $trayRect=[PetInput+Rect]::new()
 for($i=1;$i -le $Cycles;$i++){
-    Invoke-Menu 9 -FromTray
+    Invoke-Menu 10 -FromTray
     Assert-Pet (![PetInput]::IsWindowVisible($pet)) "hidden #$i"
     Assert-Pet ([PetInput]::TrayStatus($pet,[ref]$trayRect) -eq 0) "tray available #$i"
     if($i -eq 1) {
@@ -114,14 +139,14 @@ for($i=1;$i -le $Cycles;$i++){
     Assert-Editor
 }
 "PASS: $Cycles hide and restore cycles, including a fullscreen transition"
-Invoke-Menu 7 -FromTray
+Invoke-Menu 8 -FromTray
 Wait-Desktop 250
 $prefs=[PetInput]::Other($proc.Id,$pet,[int]($side*2.5),[int]($side*3.1))
 Assert-Pet ($prefs -ne 0) 'open settings from tray'
 [void][PetInput]::PostMessageW($prefs,0x10,0,0)
 Wait-Desktop 230
 Assert-Pet (!$proc.HasExited) 'settings close leaves pet running'
-Invoke-Menu 13 -FromTray
+Invoke-Menu 14 -FromTray
 Assert-Pet ($proc.WaitForExit(2500) -and $proc.ExitCode -eq 0) 'exit from full product tray menu'
 Assert-Pet ([PetInput]::TrayStatus($pet,[ref]$trayRect) -ne 0) 'icon removed at exit'
 'PASS: settings and quit from full tray menu'

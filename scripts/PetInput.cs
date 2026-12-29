@@ -100,6 +100,13 @@ public static class PetInput {
     [DllImport("user32")] static extern bool EnumWindows(Visit v, IntPtr p);
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32")] static extern int GetWindowRgnBox(IntPtr h, out Rect r);
+    public static double SilhouetteCenter(IntPtr h) {
+        Rect r;
+        if (GetWindowRgnBox(h, out r) < 2) throw new Exception("Missing pet silhouette");
+        var client=Client(h);
+        return (r.Left+r.Right)*0.5/(client.Right-client.Left);
+    }
     [DllImport("user32")] static extern bool GetWindowRect(IntPtr h, out Rect r);
     [DllImport("user32")] static extern bool GetGUIThreadInfo(uint tid, ref ThreadInfo info);
     [DllImport("user32")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr dpi);

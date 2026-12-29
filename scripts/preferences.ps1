@@ -79,6 +79,11 @@ try {
     Wait-Setting { ![PetInput]::IsWindowVisible($prefs) } 'Esc closes preferences'
     Open-Preferences
     'PASS: keyboard traversal, activation and close'
+    Click-Setting 422 489
+    Wait-Setting { [PetInput]::SilhouetteCenter($pet) -lt 0.46 } '3D turn shows the reverse side'
+    Click-Setting 354 489
+    Wait-Setting { [PetInput]::SilhouetteCenter($pet) -gt 0.53 } 'return to default camera'
+    'PASS: the live 3D view turns and resets'
     Click-Setting 440 297
     Wait-Setting { $box=[PetInput]::Bounds($pet); [Math]::Abs($box.Right-$box.Left-225*$scale) -le 1 } '125% scale'
     Click-Setting 325 360

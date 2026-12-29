@@ -1,5 +1,9 @@
 //! GPUI preferences. All edits use the same settings as the tray commands.
-use crate::{native::Native, startup};
+use crate::{
+    graphics::{Graphics, Sprite},
+    native::Native,
+    startup,
+};
 use depet::config::{Mode, Settings};
 use gpui::{prelude::*, *};
 use std::rc::Rc;
@@ -27,10 +31,14 @@ enum Edit {
     Shortcut,
     Startup,
     Summon,
+    Turn,
+    ResetView,
     Close,
 }
 
 pub struct Preferences {
+    graphics: Graphics,
+    angle: Option<f32>,
     portrait: Option<Arc<RenderImage>>,
     native: Rc<Native>,
     focus: FocusHandle,
@@ -43,7 +51,7 @@ pub struct Preferences {
 impl Preferences {
     pub fn new(
         native: Rc<Native>,
-        portrait: Option<Arc<RenderImage>>,
+        graphics: Graphics,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -51,7 +59,9 @@ impl Preferences {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         Self {
-            portrait,
+            portrait: None,
+            graphics,
+            angle: None,
             native,
             focus,
             page: 0,
@@ -64,7 +74,10 @@ impl Preferences {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let mut s = self.native.settings.get();
         s.location = None;
-        if self.last != s || self.message != self.native.issue.get() {
+        if self.last != s
+            || self.message != self.native.issue.get()
+            || self.angle != Some(self.native.orbit.borrow().angle())
+        {
             self.last = s;
             self.message = self.native.issue.get();
             cx.notify();
@@ -85,6 +98,14 @@ impl Preferences {
             }
             Edit::Summon => {
                 self.native.summon();
+                return;
+            }
+            Edit::Turn => {
+                self.native.orbit.borrow_mut().turn();
+                return;
+            }
+            Edit::ResetView => {
+                self.native.orbit.replace(Default::default());
                 return;
             }
             Edit::Mode(mode) => s.select(mode),
@@ -314,6 +335,16 @@ impl Preferences {
                 "让小猫显示在其他窗口上方",
                 Self::toggle(cx, 24, s.topmost, Edit::Top, "始终置顶"),
             ),
+            Self::row(
+                "3D 视角",
+                "按住 Shift 左右拖动猫身旋转",
+                div()
+                    .flex()
+                    .gap(px(6.))
+                    .child(Self::button(cx, 25, "回正", Edit::ResetView, false).px(px(12.)))
+                    .child(Self::button(cx, 26, "转一圈", Edit::Turn, false).px(px(12.)))
+                    .into_any_element(),
+            ),
         ])
     }
 
@@ -383,7 +414,7 @@ impl Preferences {
 }
 
 impl Render for Preferences {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.native.settings.get();
         let mut tabs = div()
             .flex()
@@ -419,6 +450,15 @@ impl Render for Preferences {
             _ => Self::appearance(s, cx),
         };
         let issue = self.native.issue.get();
+        let angle = self.native.orbit.borrow().angle();
+        if self.angle != Some(angle) {
+            self.angle = Some(angle);
+            if let Ok(new) = self.graphics.paint(Sprite::Portrait(angle), 180)
+                && let Some(old) = self.portrait.replace(new)
+            {
+                let _ = window.drop_image(old);
+            }
+        }
         let portrait = self.portrait.clone();
         let mascot = canvas(
             |_, _, _| (),

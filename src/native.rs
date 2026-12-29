@@ -3,6 +3,7 @@
 use crate::tray::{self, Action, Tray};
 use crate::{
     drag::{Drag, Trail},
+    orbit::Orbit,
     screen::{Placement, Screen},
     visibility::{self, Visibility},
 };
@@ -61,6 +62,7 @@ pub enum Event {
 pub struct Native {
     hwnd: HWND,
     drag: Cell<Option<Drag>>,
+    pub orbit: RefCell<Orbit>,
     pub golden: Cell<bool>,
     tray: Option<Tray>,
     overlay: Cell<Option<(bool, bool)>>,
@@ -89,6 +91,7 @@ impl Native {
         let state = Rc::new(Self {
             hwnd,
             drag: Cell::new(None),
+            orbit: RefCell::default(),
             golden: Cell::new(true),
             tray: (!prop && !background).then(|| Tray::new(hwnd)),
             overlay: Cell::default(),
@@ -353,6 +356,7 @@ impl Native {
                     self.settings.set(settings);
                 }
                 Action::Yarn => self.emit(Event::Yarn),
+                Action::Turn => self.orbit.borrow_mut().turn(),
                 Action::Preferences => self.emit(Event::Preferences),
                 Action::Stroke => self.emit(Event::Stroke),
                 Action::Sleep => self.emit(Event::Sleep),
@@ -387,6 +391,7 @@ impl Native {
                     self.restore_mode();
                     self.set_pass(false);
                     if action == Action::Recall {
+                        self.orbit.replace(Orbit::default());
                         let mut cursor = POINT::default();
                         if !self.probe {
                             self.emit(Event::Recall);
@@ -403,14 +408,14 @@ impl Native {
     }
 
     pub fn dragging(&self) -> bool {
-        self.drag.get().is_some_and(|drag| drag.moving)
+        self.drag.get().is_some_and(|drag| drag.moving) && !self.orbit.borrow().grabbed()
     }
 
     fn dpi_scale(&self) -> f32 {
         unsafe { GetDpiForWindow(self.hwnd).max(96) as f32 / 96. }
     }
 
-    fn begin(&self, lparam: LPARAM) {
+    fn begin(&self, lparam: LPARAM, turn: bool) {
         self.cancel();
         self.pending.set(None);
         let mut rect = RECT::default();
@@ -434,6 +439,11 @@ impl Native {
                 rect.right - rect.left,
                 self.dpi_scale(),
             )));
+            if turn && !self.probe && self.tray.is_some() {
+                self.orbit.borrow_mut().start_grab(press.x);
+                self.last_click.set(None);
+                self.rubbing.set(None);
+            }
             self.trail
                 .borrow_mut()
                 .add(Instant::now(), [press.x, press.y]);
@@ -447,6 +457,7 @@ impl Native {
 
     fn cancel(&self) {
         if self.drag.take().is_some() {
+            self.orbit.borrow_mut().release();
             self.trail.replace(Trail::default());
             unsafe {
                 KillTimer(self.hwnd, DRAG_TIMER);
@@ -474,6 +485,19 @@ impl Native {
             };
             let released = up || GetAsyncKeyState(button as i32) >= 0;
             let cursor = [point.x, point.y];
+            if self.orbit.borrow().grabbed() {
+                drag.target(cursor, drag.side);
+                self.drag.set(Some(drag));
+                if drag.moving {
+                    self.orbit.borrow_mut().drag(cursor[0], drag.side);
+                } else if released {
+                    self.orbit.replace(Orbit::default());
+                }
+                if released {
+                    self.cancel();
+                }
+                return;
+            }
             let now = Instant::now();
             self.trail.borrow_mut().add(now, cursor);
             // Use the monitor under the grab point even while the majority
@@ -614,7 +638,8 @@ impl Native {
             }
             // GPUI 0.3 otherwise returns MA_ACTIVATE, overriding WS_EX_NOACTIVATE.
             WM_MOUSEACTIVATE => return Some(MA_NOACTIVATE as LRESULT),
-            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => self.begin(lp),
+            // MK_SHIFT comes with this window's mouse message. No key hook.
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => self.begin(lp, wp & 0x0004 != 0),
             WM_LBUTTONUP => self.update(true),
             WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => self.cancel(),
             WM_RBUTTONUP | WM_CONTEXTMENU => {

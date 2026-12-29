@@ -22,6 +22,7 @@ pub enum Action {
     Sleep,
     Roll,
     Yarn,
+    Turn,
     Audio,
     Preferences,
     ToggleVisibility,
@@ -176,6 +177,7 @@ impl Tray {
                         w!("抛毛线球(&Y)")
                     },
                 );
+                AppendMenuW(menu, active, 16, w!("转一圈(&T)"));
                 AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
                 let modes = CreatePopupMenu();
                 if !modes.is_null() {
@@ -253,6 +255,7 @@ impl Tray {
                 13 => Some(Action::Yarn),
                 14 => Some(Action::Audio),
                 15 => Some(Action::Preferences),
+                16 => Some(Action::Turn),
                 100..=103 => Some(Action::SetMode(Mode::ALL[(id - 100) as usize])),
                 _ => None,
             }

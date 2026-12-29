@@ -7,6 +7,7 @@ mod drag;
 mod graphics;
 mod mask;
 mod native;
+mod orbit;
 mod overlay;
 mod persist;
 mod preferences;
@@ -221,6 +222,7 @@ impl Companion {
             cx.notify();
             return Cadence::Walk;
         }
+        let turning = native.orbit.borrow_mut().advance(dt);
         if let Some(h) = self.preferences
             && h.update(cx, |view, _, cx| view.refresh(cx)).is_err()
         {
@@ -253,7 +255,7 @@ impl Companion {
                     } else if !self.opening_prefs {
                         self.opening_prefs = true;
                         let owner = native.clone();
-                        let portrait = self.desktop.graphics.paint(Sprite::Portrait, 180).ok();
+                        let graphics = self.desktop.graphics.clone();
                         let available = cx.primary_display().map(|d| d.visible_bounds().size);
                         let width =
                             available.map_or(496., |a| (a.width.as_f32() - 16.).clamp(410., 496.));
@@ -271,7 +273,7 @@ impl Companion {
                         };
                         let task = cx.open_window(options, move |w, cx| {
                             desktop::show_preferences(w);
-                            cx.new(|cx| Preferences::new(owner, portrait, w, cx))
+                            cx.new(|cx| Preferences::new(owner, graphics, w, cx))
                         });
                         cx.spawn(async move |this, cx| {
                             let handle = task.await.ok();
@@ -338,6 +340,9 @@ impl Companion {
                 layer.read(cx).hide();
             }
             self.save_if_due(now);
+            if turning && self.preferences.is_some() {
+                return Cadence::Idle;
+            }
             return Cadence::Hidden;
         }
         let local = if let Some(test) = &mut self.diagnostics {
@@ -406,7 +411,7 @@ impl Companion {
         }
         // Finish short pose blends at full rate even when the next action
         // would otherwise select an idle cadence.
-        if self.state.ball.is_some() || self.state.elapsed < 0.2 {
+        if turning || self.state.ball.is_some() || self.state.elapsed < 0.2 {
             return Cadence::Motion;
         }
         match self.state.action {
@@ -451,7 +456,9 @@ impl Render for Companion {
         if let Some(test) = &mut self.diagnostics {
             test.rendered();
         }
-        self.desktop.render(Sprite::Kitten(&self.rig, 0.), window)
+        let angle = self.desktop.native.orbit.borrow().angle();
+        self.desktop
+            .render(Sprite::Kitten(&self.rig, angle), window)
     }
 }
 fn main() {
