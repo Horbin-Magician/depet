@@ -1,6 +1,6 @@
 //! Compact animation rig. The pelvis drives the shoulders, neck, head and paws.
 //! Body channels ease independently; strides are tied to ground distance.
-use depet::behavior::{Action, Pet};
+use crate::behavior::{Action, Pet};
 use std::f32::consts::{PI, TAU};
 
 #[derive(Clone, Copy, Debug)]
@@ -16,6 +16,8 @@ pub struct Rig {
     pub air: f32,
     pub squat: f32,
     pub walking: f32,
+    pub running: f32,
+    pub pitch: f32,
     pub happy: f32,
     pub mew: f32,
     pub roll: f32,
@@ -37,6 +39,8 @@ impl Default for Rig {
             air: 0.,
             squat: 0.,
             walking: 0.,
+            running: 0.,
+            pitch: 0.,
             happy: 0.,
             mew: 0.,
             roll: 0.,
@@ -69,6 +73,12 @@ impl Rig {
         mix(&mut self.head[0], (self.eyes[0] + watch).clamp(-1., 1.), 6.);
         mix(&mut self.head[1], self.eyes[1], 6.);
         mix(&mut self.walking, active(walking), 14.);
+        mix(&mut self.running, active(a == Action::Run), 14.);
+        mix(
+            &mut self.pitch,
+            (pet.body.vy / 700.).clamp(-1., 1.) * active(a == Action::Air),
+            10.,
+        );
         if walking || a == Action::Bat {
             mix(&mut self.side, pet.direction, 18.);
         }

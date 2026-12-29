@@ -1,6 +1,6 @@
 [package]
 name = "depet"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 publish = false
 description = "DePet desktop companion for Windows 11"
@@ -16,6 +16,8 @@ rand = { version = "0.9", features = ["small_rng"] }
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
 raw-window-handle = "0.6"
+bytemuck = { version = "1.25", features = ["derive"] }
+glam = "0.30"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

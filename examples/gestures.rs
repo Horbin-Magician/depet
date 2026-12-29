@@ -2,8 +2,7 @@
 //! cargo run --locked --example gestures -- docs/gestures.svg
 #[path = "../src/geometry.rs"]
 mod geometry;
-#[path = "../src/rig.rs"]
-mod rig;
+use depet::rig;
 
 use depet::{
     behavior::{Action, Pet},

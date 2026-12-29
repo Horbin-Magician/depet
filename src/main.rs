@@ -9,7 +9,7 @@ mod native;
 mod overlay;
 mod persist;
 mod preferences;
-mod rig;
+use depet::rig;
 mod screen;
 mod session;
 mod startup;
