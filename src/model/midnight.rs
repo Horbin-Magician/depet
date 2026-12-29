@@ -1,6 +1,7 @@
 //! Project Cat Cursor's default Midnight character into the two constant
 //! buffers consumed by the supplied cat.hlsl. See SOURCE.md for provenance.
 use crate::{
+    behavior::Action,
     pose::{Pose, cos, sin},
     rig::{DEFAULT_SCALE, Rig},
 };
@@ -100,8 +101,23 @@ impl Crop {
     }
 }
 
+/// Locations in the original 240 by 220 coordinate system. Screen-space
+/// effects use the same camera as the bones, including inspection orbits.
+#[derive(Clone, Copy)]
+pub struct Reaction {
+    pub action: Action,
+    pub t: f32,
+    pub heading: f32,
+    pub head_x: f32,
+    pub ear_y: f32,
+    pub paw: [f32; 2],
+    pub scale: f32,
+    pub origin: [f32; 2],
+}
+
 #[derive(Default)]
 pub(super) struct Frame {
+    pub reaction: Option<Reaction>,
     pub prims: Vec<Prim>,
     pub uniforms: Uniforms,
     crop: Crop,
@@ -330,6 +346,28 @@ impl Frame {
 
         let camera = &b.camera;
         let center = camera.project(camera.world(h(1.2, 0., 0.)));
+        self.reaction = if !rig.quiet
+            && matches!(crop, Crop::Desktop)
+            && matches!(
+                rig.action,
+                Action::Meow | Action::Purr | Action::Bat | Action::Sleep
+            ) {
+            let flat = |pt| camera.project(camera.world(pt)).truncate() + camera.origin;
+            let t = ((p.fr.x - p.fl.x) / 12. + 0.5).clamp(0., 1.);
+            let paw = flat(p.fl + (p.fr - p.fl) * t + vec3(5., 0., -4.));
+            Some(Reaction {
+                action: rig.action,
+                t: rig.elapsed,
+                heading: rig.yaw() + orbit,
+                head_x: center.x + camera.origin.x,
+                ear_y: flat(h(-4., 13., 38.)).y.max(flat(h(-4., -13., 38.)).y),
+                paw: paw.to_array(),
+                scale: 1.,
+                origin: camera.origin.to_array(),
+            })
+        } else {
+            None
+        };
         let fur = color(0x050505);
         // Midnight is solid, with no visible nose, accessories or spinner.
         self.uniforms = Uniforms {
@@ -352,6 +390,11 @@ impl Frame {
         };
     }
 
+    pub fn reaction(&self, side: u32) -> Option<Reaction> {
+        let mut r = self.reaction?;
+        r.scale = self.crop.scale(side as f32);
+        Some(r)
+    }
     pub fn for_target(&self, side: u32) -> Uniforms {
         let mut u = self.uniforms;
         u.view[0] = self.crop.scale(side as f32);

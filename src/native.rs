@@ -146,7 +146,7 @@ impl Native {
         }));
     }
 
-    pub fn present_shadow(&self, bgra: &[u8], side: i32) -> bool {
+    pub fn present_shadow(&self, bgra: &[u8], below: Option<&[u8]>, side: i32) -> bool {
         let Some(shadow) = &self.shadow else {
             return false;
         };
@@ -154,7 +154,13 @@ impl Native {
             shadow.hide();
             return true;
         };
-        shadow.follow(self.hwnd, placement, self.settings.get().opacity, bgra)
+        shadow.follow(
+            self.hwnd,
+            placement,
+            self.settings.get().opacity,
+            bgra,
+            below,
+        )
     }
 
     pub fn summon(&self) {

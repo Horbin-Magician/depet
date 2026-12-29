@@ -4,6 +4,7 @@ mod audio;
 mod desktop;
 mod diagnostics;
 mod drag;
+mod effects;
 mod graphics;
 mod mask;
 mod native;
@@ -363,6 +364,9 @@ impl Companion {
             native.issue.set(Some("音效播放失败，请检查音频设备"));
         }
         self.rig.update(&self.state, dt.min(0.16));
+        if settings.mode == config::Mode::Quiet {
+            self.rig.silence_effects();
+        }
         native.update_menu(
             self.state.action == Action::Sleep,
             self.state.ball.is_some(),
@@ -371,11 +375,7 @@ impl Companion {
             layer.update(cx, |overlay, cx| {
                 overlay.sync(&self.state, self.screen, settings, native.pass(), cx)
             });
-        } else if !self.opening_overlay
-            && (self.state.ball.is_some()
-                || self.state.action == Action::Purr
-                || (self.state.action == Action::Sleep && settings.mode != config::Mode::Quiet))
-        {
+        } else if !self.opening_overlay && self.state.ball.is_some() {
             self.opening_overlay = true;
             let at = self.screen.place(self.state.body);
             let options = popup_options(cx);

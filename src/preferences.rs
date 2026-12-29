@@ -310,7 +310,7 @@ impl Preferences {
         Self::group(vec![
             Self::row(
                 "桌宠大小",
-                "按屏幕工作区自动限制上限",
+                "100% 为 Midnight 默认大小",
                 Self::stepper(
                     cx,
                     20,
@@ -454,7 +454,7 @@ impl Render for Preferences {
         if self.angle != Some(angle) {
             self.angle = Some(angle);
             if let Ok(new) = self.graphics.paint(Sprite::Portrait(angle), 180)
-                && let Some(old) = self.portrait.replace(new)
+                && let Some(old) = self.portrait.replace(new.image)
             {
                 let _ = window.drop_image(old);
             }
@@ -523,7 +523,7 @@ impl Render for Preferences {
                                             div()
                                                 .text_size(px(12.))
                                                 .text_color(rgb(SUB))
-                                                .child("3D 桌宠偏好设置"),
+                                                .child("Midnight  ·  3D 桌宠"),
                                         ),
                                 )
                                 .child(Self::button(cx, 50, "召回桌宠", Edit::Summon, false)),

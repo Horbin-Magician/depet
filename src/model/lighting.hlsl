@@ -56,8 +56,6 @@ float4 shade(Pixel p) : SV_Target {
     float key=dot(n,normalize(float3(-0.53,0.83,0.56)));
     float light=smoothstep(-0.61,0.96,key);
     float rim=pow(saturate(1.-n.z),3.);
-    float3 color=float3(0.36,0.39,0.63)*(.76+.4*light);
-    if(p.surface==1) color=yarn(normalize(p.local))*(0.55+0.55*light)+0.12*rim;
-    if(p.surface==2) color=float3(0.98,0.287,0.427)*(.69+.43*light)+0.21*rim;
+    float3 color=yarn(normalize(p.local))*(0.55+0.55*light)+0.12*rim;
     return float4(saturate(color),1.);
 }

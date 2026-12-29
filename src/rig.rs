@@ -20,7 +20,9 @@ pub struct Rig {
     pub(crate) golden: bool,
     pub(crate) shadow: f32,
     velocity: Pose,
-    action: Action,
+    pub(crate) action: Action,
+    pub(crate) elapsed: f32,
+    pub(crate) quiet: bool,
     phase: f32,
     resting: f32,
     speed: f32,
@@ -65,6 +67,8 @@ impl Rig {
             shadow: 1.,
             velocity: Pose::default(),
             action,
+            elapsed: t,
+            quiet: false,
             phase: motion.phase,
             resting: 0.,
             speed: 0.,
@@ -107,7 +111,11 @@ impl Rig {
         self.action = next;
     }
 
+    pub fn silence_effects(&mut self) {
+        self.quiet = true;
+    }
     pub fn update(&mut self, pet: &Pet, dt: f32) {
+        self.quiet = false;
         use Action::*;
         if dt <= 0. {
             return;
@@ -125,6 +133,7 @@ impl Rig {
         };
         self.transition(action);
         let t = pet.elapsed;
+        self.elapsed = t;
         self.spin = Self::spin(action, t);
         let target = match action {
             Walk | Run | Bat => {

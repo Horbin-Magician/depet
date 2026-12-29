@@ -5,10 +5,7 @@ use super::{
     native::Event,
     screen::{Placement, Screen},
 };
-use depet::{
-    behavior::{Action, Pet},
-    config::{Mode, Settings},
-};
+use depet::{behavior::Pet, config::Settings};
 use gpui::{prelude::*, *};
 
 pub struct Overlay {
@@ -29,7 +26,7 @@ impl Overlay {
         );
         Self {
             desktop,
-            sprite: Sprite::Heart(0.),
+            sprite: Sprite::Yarn(0.),
         }
     }
 
@@ -73,41 +70,21 @@ impl Overlay {
         cx: &mut Context<Self>,
     ) {
         let native = &self.desktop.native;
-        let (sprite, mut p, interactive) = if let Some(ball) = pet.ball {
-            let side = (34. * screen.scale).round() as i32;
-            (
-                Sprite::Yarn(pet.spin),
-                Placement {
-                    x: screen.location(ball.x)[0] - side / 2,
-                    y: screen.work[3] - (ball.y * screen.scale).round() as i32 - side,
-                    side,
-                },
-                true,
-            )
-        } else if pet.action == Action::Purr
-            || (pet.action == Action::Sleep && settings.mode != Mode::Quiet)
-        {
-            let heart = pet.action == Action::Purr;
-            let sprite = if heart {
-                Sprite::Heart(pet.age)
-            } else {
-                Sprite::Dream
-            };
-            let mut p = screen.place(pet.body);
-            let wave = (pet.age * 3.).sin();
-            p.x += (if heart { 111. } else { 93. } * screen.scale).round() as i32;
-            p.y += ((if heart { -6. } else { 18. } + 4. * wave) * screen.scale).round() as i32;
-            p.side = ((if heart { 28. + 2. * wave } else { 37. }) * screen.scale).round() as i32;
-            (sprite, p, false)
-        } else {
+        let Some(ball) = pet.ball else {
             self.hide();
             return;
         };
-        self.sprite = sprite;
+        let side = (34. * screen.scale).round() as i32;
+        let mut p = Placement {
+            x: screen.location(ball.x)[0] - side / 2,
+            y: screen.work[3] - (ball.y * screen.scale).round() as i32 - side,
+            side,
+        };
+        self.sprite = Sprite::Yarn(pet.spin);
         p.y = p.y.max(screen.work[1]);
         native.sync_overlay_style(settings);
         native.schedule(p);
-        native.overlay(true, !interactive || pass);
+        native.overlay(true, pass);
         cx.notify();
     }
 }

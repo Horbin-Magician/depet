@@ -1,4 +1,4 @@
-//! Present only Midnight's soft shadow and ambient halo in a click-through
+//! Present Midnight’s shadow, ambient halo and floating effects in a click-through
 //! Windows layer. The shader renders both into the same frame as the body.
 use crate::screen::Placement;
 use std::{
@@ -76,7 +76,14 @@ impl Surface {
         }
     }
 
-    fn draw(&mut self, hwnd: HWND, at: Placement, opacity: u8, bgra: &[u8]) -> bool {
+    fn draw(
+        &mut self,
+        hwnd: HWND,
+        at: Placement,
+        opacity: u8,
+        bgra: &[u8],
+        below: Option<&[u8]>,
+    ) -> bool {
         let side = self.side;
         if bgra.len() != 4 * (side * side) as usize {
             return false;
@@ -91,12 +98,16 @@ impl Surface {
         // needs no premultiplication. Clear body pixels to avoid double AA.
         unsafe {
             let dst = std::slice::from_raw_parts_mut(self.pixels, (side * side) as usize);
-            for (out, pixel) in dst.iter_mut().zip(bgra.as_chunks::<4>().0) {
-                *out = if effect(pixel) {
-                    u32::from(pixel[3]) << 24
-                } else {
-                    0
-                };
+            if let Some(extra) = below.filter(|bytes| bytes.len() == bgra.len()) {
+                bytemuck::cast_slice_mut::<u32, u8>(dst).copy_from_slice(extra);
+            } else {
+                for (out, pixel) in dst.iter_mut().zip(bgra.as_chunks::<4>().0) {
+                    *out = if effect(pixel) {
+                        u32::from(pixel[3]) << 24
+                    } else {
+                        0
+                    };
+                }
             }
             UpdateLayeredWindow(
                 hwnd,
@@ -161,7 +172,14 @@ impl Shadow {
         }
     }
 
-    pub fn follow(&self, pet: HWND, at: Placement, opacity: u8, bgra: &[u8]) -> bool {
+    pub fn follow(
+        &self,
+        pet: HWND,
+        at: Placement,
+        opacity: u8,
+        bgra: &[u8],
+        below: Option<&[u8]>,
+    ) -> bool {
         let Ok(mut slot) = self.surface.try_borrow_mut() else {
             return self.shown.get();
         };
@@ -170,7 +188,7 @@ impl Shadow {
         }
         let drawn = slot
             .as_mut()
-            .is_some_and(|s| s.draw(self.hwnd, at, opacity, bgra));
+            .is_some_and(|s| s.draw(self.hwnd, at, opacity, bgra, below));
         drop(slot);
         if !drawn {
             self.hide();

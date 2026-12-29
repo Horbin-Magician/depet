@@ -1,6 +1,6 @@
 [package]
 name = "depet"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 publish = false
 description = "DePet desktop companion for Windows 11"
@@ -27,6 +27,7 @@ windows = { version = "0.62", features = [
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_GdiPlus",
     "Win32_System_LibraryLoader",
     "Win32_System_RemoteDesktop",
     "Win32_Storage_FileSystem",

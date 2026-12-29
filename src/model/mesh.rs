@@ -1,4 +1,4 @@
-//! Indexed prop meshes for the yarn ball, floating hearts and sleep marks.
+//! Indexed prop mesh for the interactive yarn ball.
 use bytemuck::{Pod, Zeroable};
 use glam::{Quat, Vec3, vec3};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
@@ -7,8 +7,6 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Surface {
     Yarn = 1,
-    Heart,
-    Dream,
 }
 
 #[repr(C)]
@@ -88,40 +86,6 @@ impl Mesh {
             }
             if i > 0 {
                 self.connect(segments);
-            }
-        }
-    }
-
-    /// Sweep a variable-radius tube along joints. Parallel transport keeps
-    /// successive rings aligned through a tight curl or a turn towards camera.
-    pub fn stroke(&mut self, joint: Joint, path: &[(Vec3, f32)], surface: Surface, sides: usize) {
-        let mut across = Vec3::ZERO;
-        let last = path.len() - 1;
-        for (i, &(point, radius)) in path.iter().enumerate() {
-            let prev = path[i.saturating_sub(1)];
-            let next = path[(i + 1).min(last)];
-            let axis = (next.0 - prev.0).normalize_or(Vec3::Y);
-            across = (across - axis * across.dot(axis)).normalize_or(axis.any_orthonormal_vector());
-            let other = axis.cross(across);
-            let slope = (prev.1 - next.1) / (next.0 - prev.0).length().max(0.1);
-            let first_ring = if i == 0 { -4 } else { 0 };
-            let last_ring = if i == last { 4 } else { 0 };
-            for cap in first_ring..=last_ring {
-                let (a, b) = (cap as f32 * FRAC_PI_2 / 4.).sin_cos();
-                for j in 0..sides {
-                    let (s, c) = (TAU * j as f32 / sides as f32).sin_cos();
-                    let out = across * c + other * s;
-                    let unit = axis * a + out * b;
-                    let normal = if cap == 0 {
-                        (out + axis * slope).normalize()
-                    } else {
-                        unit
-                    };
-                    self.point(joint, surface, point + unit * radius, normal, unit);
-                }
-                if i > 0 || cap > first_ring {
-                    self.connect(sides);
-                }
             }
         }
     }

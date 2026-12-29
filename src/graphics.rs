@@ -1,4 +1,5 @@
 //! One GPU context for the pet, transient toy and preferences portrait.
+use crate::effects::Effects;
 use depet::{
     model::{Model, Renderer, SurfaceBuffer},
     rig::Rig,
@@ -11,12 +12,16 @@ use windows::core::Result;
 pub enum Sprite<'a> {
     Kitten(&'a Rig, f32),
     Yarn(f32),
-    Heart(f32),
-    Dream,
     Portrait(f32),
 }
 
+pub struct Painted {
+    pub image: Arc<RenderImage>,
+    pub below: Option<Vec<u8>>,
+}
+
 struct Pipeline {
+    effects: Option<Effects>,
     renderer: Renderer,
     surfaces: [SurfaceBuffer; 3],
     model: Model,
@@ -25,6 +30,7 @@ struct Pipeline {
 impl Pipeline {
     fn new(software: bool) -> Result<Self> {
         Ok(Self {
+            effects: Effects::new(),
             renderer: if software {
                 Renderer::software()?
             } else {
@@ -35,7 +41,7 @@ impl Pipeline {
         })
     }
 
-    fn paint(&mut self, sprite: Sprite<'_>, side: u32) -> Result<Arc<RenderImage>> {
+    fn paint(&mut self, sprite: Sprite<'_>, side: u32) -> Result<Painted> {
         let model = &mut self.model;
         let slot = match sprite {
             Sprite::Kitten(r, angle) => {
@@ -46,23 +52,26 @@ impl Pipeline {
                 model.yarn(spin);
                 1
             }
-            Sprite::Heart(age) => {
-                model.heart(age);
-                1
-            }
-            Sprite::Dream => {
-                model.dream();
-                1
-            }
             Sprite::Portrait(angle) => {
                 model.thumbnail(angle);
                 2
             }
         };
-        let bgra = self.renderer.draw(&mut self.surfaces[slot], model, side)?;
+        let mut bgra = self
+            .renderer
+            .draw_premultiplied(&mut self.surfaces[slot], model, side)?;
+        let below = if slot == 0 {
+            model
+                .reaction(side)
+                .and_then(|r| self.effects.as_ref()?.paint(r, side, &mut bgra))
+        } else {
+            None
+        };
+        Renderer::straighten(&mut bgra);
         let pixels =
             image::RgbaImage::from_raw(side, side, bgra).expect("D3D11 returns one packed frame");
-        Ok(Arc::new(RenderImage::new([image::Frame::new(pixels)])))
+        let image = Arc::new(RenderImage::new([image::Frame::new(pixels)]));
+        Ok(Painted { image, below })
     }
 }
 
@@ -73,7 +82,7 @@ impl Graphics {
     pub fn new(software: bool) -> Result<Self> {
         Ok(Self(Rc::new(RefCell::new(Pipeline::new(software)?))))
     }
-    pub fn paint(&self, sprite: Sprite<'_>, side: u32) -> Result<Arc<RenderImage>> {
+    pub fn paint(&self, sprite: Sprite<'_>, side: u32) -> Result<Painted> {
         let mut pipeline = self.0.borrow_mut();
         match pipeline.paint(sprite, side) {
             Ok(image) => Ok(image),

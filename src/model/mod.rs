@@ -2,6 +2,7 @@
 mod gpu;
 mod midnight;
 pub use gpu::{Renderer, SurfaceBuffer};
+pub use midnight::Reaction;
 mod mesh;
 use crate::rig::Rig;
 use bytemuck::{Pod, Zeroable};
@@ -56,6 +57,10 @@ impl Model {
         self.cat.build(&rig, 0., Crop::Head);
     }
 
+    pub fn reaction(&self, side: u32) -> Option<Reaction> {
+        self.cat.reaction(side)
+    }
+
     pub fn yarn(&mut self, spin: f32) {
         self.cat.prims.clear();
         self.mesh.clear();
@@ -67,52 +72,6 @@ impl Model {
             Quat::from_rotation_z(-spin) * Quat::from_rotation_y(0.4 * spin.sin()),
         );
         self.mesh.oval(root, vec3(82., 82., 82.), Surface::Yarn, 20);
-    }
-
-    pub fn heart(&mut self, age: f32) {
-        self.cat.prims.clear();
-        self.mesh.clear();
-        self.params = Params {
-            placement: [0., 0., 1., 6.],
-        };
-        let root = Joint::new(
-            vec3(0., 3., 0.),
-            Quat::from_rotation_y(0.4 * (age * 3.).sin()),
-        );
-        for sign in [-1., 1.] {
-            let lobes = [
-                (vec3(0., -53., 0.), 14.),
-                (vec3(sign * 17., -24., 0.), 27.),
-                (vec3(sign * 29., -1., 0.), 36.),
-                (vec3(sign * 35., 21., 0.), 39.),
-            ];
-            self.mesh.stroke(root, &lobes, Surface::Heart, 24);
-        }
-    }
-
-    pub fn dream(&mut self) {
-        self.cat.prims.clear();
-        self.mesh.clear();
-        self.params = Params {
-            placement: [0., 0., 1., 5.],
-        };
-        for (x, y, s) in [(42., 45., 28.), (-38., -29., 20.)] {
-            let root = Joint::new(vec3(x, y, 0.), Quat::from_rotation_z(0.06));
-            let z = [
-                vec3(-s, s, 0.),
-                vec3(s, s, 0.),
-                vec3(-s, -s, 0.),
-                vec3(s, -s, 0.),
-            ];
-            for segment in z.windows(2) {
-                self.mesh.stroke(
-                    root,
-                    &[(segment[0], 8.), (segment[1], 8.)],
-                    Surface::Dream,
-                    14,
-                );
-            }
-        }
     }
 }
 

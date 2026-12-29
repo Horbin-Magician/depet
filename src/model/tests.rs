@@ -61,13 +61,9 @@ fn props_have_depth_and_stay_inside_the_canvas() {
     };
     let mut m = Model::default();
     for t in [0., 0.73, 1.82] {
-        m.heart(t);
-        check(&m);
         m.yarn(t);
         check(&m);
     }
-    m.dream();
-    check(&m);
 }
 
 #[test]

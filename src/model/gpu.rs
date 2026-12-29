@@ -108,6 +108,11 @@ impl Targets {
             }
             context.Unmap(&self.staging, 0);
         }
+        Ok(bgra)
+    }
+}
+impl Renderer {
+    pub fn straighten(bgra: &mut [u8]) {
         // cat.hlsl and the transparent MSAA resolve both emit premultiplied
         // BGRA. GPUI expects straight components for its texture sampling.
         for px in bgra.as_chunks_mut::<4>().0 {
@@ -118,7 +123,6 @@ impl Targets {
                 }
             }
         }
-        Ok(bgra)
     }
 }
 
@@ -296,6 +300,18 @@ impl Renderer {
 
     /// Returns straight-alpha BGRA, tightly packed and top row first.
     pub fn draw(
+        &mut self,
+        buffer: &mut SurfaceBuffer,
+        model: &Model,
+        side: u32,
+    ) -> Result<Vec<u8>> {
+        let mut pixels = self.draw_premultiplied(buffer, model, side)?;
+        Self::straighten(&mut pixels);
+        Ok(pixels)
+    }
+
+    /// Windows GDI+ and layered windows both operate on premultiplied BGRA.
+    pub fn draw_premultiplied(
         &mut self,
         buffer: &mut SurfaceBuffer,
         model: &Model,

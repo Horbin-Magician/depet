@@ -134,17 +134,20 @@ impl Desktop {
 
     fn update_image(&mut self, sprite: Sprite<'_>, side: u32) {
         const ERROR: &str = "3D 绘制失败，正在尝试恢复";
-        let Ok(image) = self.graphics.paint(sprite, side) else {
+        let Ok(frame) = self.graphics.paint(sprite, side) else {
             self.native.issue.set(Some(ERROR));
             return;
         };
+        let image = frame.image;
         if self.native.issue.get() == Some(ERROR) {
             self.native.issue.set(None);
         }
         if self.clip {
             let bgra = image.as_bytes(0).unwrap();
             let effects = matches!(sprite, Sprite::Kitten(..))
-                && self.native.present_shadow(bgra, side as i32);
+                && self
+                    .native
+                    .present_shadow(bgra, frame.below.as_deref(), side as i32);
             let mask = Mask::from_bgra(bgra, side as usize, effects);
             if self.mask.as_ref() != Some(&mask) {
                 let next = mask.region();
