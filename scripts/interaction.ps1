@@ -61,12 +61,21 @@ function Test-Animation([int]$durationMs) {
         do {
             Assert-Editor
             $graphics.CopyFromScreen($r.Left,$r.Top,0,0,$bitmap.Size)
-            $eye = $bitmap.GetPixel((53*$scale),(77*$scale))
-            if ($eye.G -gt 200 -and $eye.R -lt 150) { $mint = $true }
+            # The iris sits on a curved surface. Sample a patch rather than
+            # assuming the same texel survives every blink and DPI.
+            if (!$mint) {
+                foreach ($ey in 72..82) {
+                    foreach ($ex in 54..70) {
+                        $eye = $bitmap.GetPixel(($ex*$scale),($ey*$scale))
+                        if ($eye.G -gt 205 -and $eye.R -lt 150 -and $eye.B -gt 135) { $mint=$true; break }
+                    }
+                    if ($mint) {break}
+                }
+            }
             Assert-Pet ($bitmap.GetPixel(($side/2),($side/2)).R -lt 70) 'pet still drawn at center'
             $dark = 0
-            for ($col=[int](126*$scale); $col -lt 176*$scale; $col++) {
-                if ($bitmap.GetPixel($col,(97*$scale)).R -lt 70) {
+            for ($col=[int](128*$scale); $col -lt 176*$scale; $col++) {
+                if ($bitmap.GetPixel($col,(82*$scale)).R -lt 70) {
                     if (!$dark) {
                         $left = [Math]::Min($left,$col)
                         $right = [Math]::Max($right,$col)
@@ -198,7 +207,7 @@ try {
     Wait-Desktop
     Assert-Position ($r.Left+38) ($r.Top+24)
     Assert-Editor
-    $paw = [PetInput+Point]::new(($r.Left+38+67*$side/180),($r.Top+24+161*$side/180))
+    $paw = [PetInput+Point]::new(($r.Left+38+106*$side/180),($r.Top+24+161*$side/180))
     Assert-Pet ([PetInput]::WindowFromPoint($paw) -eq $pet) 'paw extends during drag'
     Move-Pointer ($x+$jump) ($y-34)
     Release-Pointer

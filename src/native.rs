@@ -5,6 +5,7 @@ use crate::{
     drag::{Drag, Trail},
     orbit::Orbit,
     screen::{Placement, Screen},
+    shadow::Shadow,
     visibility::{self, Visibility},
 };
 use depet::config::{Mode, Settings};
@@ -65,6 +66,7 @@ pub struct Native {
     pub orbit: RefCell<Orbit>,
     pub golden: Cell<bool>,
     tray: Option<Tray>,
+    shadow: Option<Shadow>,
     overlay: Cell<Option<(bool, bool)>>,
     pub settings: Cell<Settings>,
     visibility: Cell<Visibility>,
@@ -94,6 +96,7 @@ impl Native {
             orbit: RefCell::default(),
             golden: Cell::new(true),
             tray: (!prop && !background).then(|| Tray::new(hwnd)),
+            shadow: if !prop && !probe { Shadow::new() } else { None },
             overlay: Cell::default(),
             settings: Cell::new(settings),
             visibility: Cell::default(),
@@ -141,6 +144,24 @@ impl Native {
             mode: self.settings.get().mode,
             asleep,
         }));
+    }
+
+    pub fn update_shadow(&self, placement: Placement, bottom: i32) {
+        let Some(shadow) = &self.shadow else {
+            return;
+        };
+        if self.dragging() || !self.visible() {
+            shadow.hide();
+        } else {
+            let settings = self.settings.get();
+            shadow.follow(
+                self.hwnd,
+                placement,
+                bottom,
+                settings.opacity,
+                settings.topmost && !self.background,
+            );
+        }
     }
 
     pub fn summon(&self) {
@@ -580,6 +601,9 @@ impl Native {
             VISIBILITY => unsafe {
                 let visible = self.visibility.get().visible();
                 if !visible {
+                    if let Some(shadow) = &self.shadow {
+                        shadow.hide();
+                    }
                     self.cancel();
                 }
                 ShowWindow(self.hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
@@ -667,6 +691,11 @@ impl Native {
             WM_TIMER if wp == DRAG_TIMER => self.update(false),
             WM_MOUSEMOVE if self.drag.get().is_some() => self.update(false),
             _ => {
+                if (msg == WM_DESTROY || (msg == WM_SHOWWINDOW && wp == 0))
+                    && let Some(shadow) = &self.shadow
+                {
+                    shadow.hide();
+                }
                 if !self.probe && self.tray.is_some() {
                     match (msg, wp as u32) {
                         (WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK) => {

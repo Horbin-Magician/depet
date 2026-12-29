@@ -30,7 +30,8 @@ function Assert-Visible([bool]$expected,[string]$reason,[int]$timeout=1800){
     do {
         if ($proc.HasExited) {throw "Unexpected exit $($proc.ExitCode)"}
         if ([PetInput]::GetForegroundWindow() -ne $form.Handle) {throw 'Foreground changed'}
-        if ([PetInput]::IsWindowVisible($pet) -eq $expected) {return $timer.ElapsedMilliseconds}
+        if ([PetInput]::IsWindowVisible($pet) -eq $expected -and
+            [PetInput]::IsWindowVisible($shadow) -eq $expected) {return $timer.ElapsedMilliseconds}
         Wait-Events 20
     }while($timer.ElapsedMilliseconds -lt $timeout)
     throw "Expected visible=$expected at $reason"
@@ -63,6 +64,10 @@ try {
     }
     if($pet -eq 0){throw 'No desktop pet'}
     Wait-Events 850
+    $bounds=[PetInput]::Bounds($pet)
+    $side=$bounds.Right-$bounds.Left
+    $shadow=[PetInput]::Other($proc.Id,$pet,[int]($side*0.74),[int]($side*0.82))
+    if($shadow -eq 0){throw 'No ground shadow'}
     [void](Assert-Visible $true 'ordinary window' 50)
     $form.Bounds=$desk
     Wait-Events 250

@@ -6,12 +6,19 @@ $side=$r.Right-$r.Left
 $x=$r.Left+$side/2
 $y=$r.Top+$side/2
 Assert-Pet ([Math]::Abs(($area.Bottom-$r.Top)-154*$side/180) -le 1) 'feet touch work area floor'
+$shadow=[PetInput]::Other($proc.Id,$pet,[int]($side*0.74),[int]($side*0.82))
+Assert-Pet ($shadow -ne 0) 'ground shadow present'
+Assert-Pet (([PetInput]::GetWindowLongW($shadow,-20) -band 0x8080020) -eq 0x8080020) 'shadow is passive and layered'
+$edge=[PetInput+Point]::new(($x-0.28*$side),($area.Bottom-0.07*$side))
+Assert-Pet ([PetInput]::WindowFromPoint($edge) -eq $editor.Handle) 'shadow passes through to editor'
 Assert-Editor
 Press-Pet $x $y
 Move-Pointer ($x-90) ($y-175)
 Wait-Desktop 180
+Assert-Pet (![PetInput]::IsWindowVisible($shadow)) 'shadow hides while carried'
 Release-Pointer
 Wait-Desktop 1150
+Assert-Pet ([PetInput]::IsWindowVisible($shadow)) 'shadow returns after landing'
 Assert-Position ($r.Left-90) $r.Top
 $x-=90
 'PASS: real gravity, stable landing and focus'
@@ -122,6 +129,7 @@ $trayRect=[PetInput+Rect]::new()
 for($i=1;$i -le $Cycles;$i++){
     Invoke-Menu 10 -FromTray
     Assert-Pet (![PetInput]::IsWindowVisible($pet)) "hidden #$i"
+    Assert-Pet (![PetInput]::IsWindowVisible($shadow)) "shadow hidden #$i"
     Assert-Pet ([PetInput]::TrayStatus($pet,[ref]$trayRect) -eq 0) "tray available #$i"
     if($i -eq 1) {
         $form.FormBorderStyle='None'
@@ -136,6 +144,7 @@ for($i=1;$i -le $Cycles;$i++){
     [void][PetInput]::PostMessageW($pet,0x8031,0,0x10400)
     Wait-Desktop 280
     Assert-Pet ([PetInput]::IsWindowVisible($pet)) "restored #$i"
+    Assert-Pet ([PetInput]::IsWindowVisible($shadow)) "shadow restored #$i"
     Assert-Editor
 }
 "PASS: $Cycles hide and restore cycles, including a fullscreen transition"

@@ -29,7 +29,8 @@ function Test-Window([string]$Mode) {
         $style = [PetInput]::GetWindowLongW($pet,-20)
         $center = [PetInput+Point]::new(($r.Left+$w/2),($r.Top+$h/2))
         $corner = [PetInput+Point]::new(($r.Left+5),($r.Top+5))
-        $tip = [PetInput+Point]::new(($r.Left+163*$w/180),($r.Top+81*$h/180))
+        # A fixed screen point crossed by the 3D tail throughout its swing.
+        $tip = [PetInput+Point]::new(($r.Left+146*$w/180),($r.Top+70*$h/180))
         $same = $before -eq [PetInput]::GetForegroundWindow()
         $blocked = [PetInput]::WindowFromPoint($corner) -eq $pet
         $solid = [PetInput]::WindowFromPoint($center) -eq $pet

@@ -13,6 +13,7 @@ mod persist;
 mod preferences;
 mod screen;
 mod session;
+mod shadow;
 mod startup;
 mod tray;
 mod visibility;
@@ -398,8 +399,10 @@ impl Companion {
             .detach();
         }
         let mut moving_window = false;
+        let placement = self.screen.place(self.state.body);
+        native.update_shadow(placement, self.screen.work[3]);
         if !native.pressed() {
-            moving_window = native.schedule(self.screen.place(self.state.body));
+            moving_window = native.schedule(placement);
             settings.location = Some(self.screen.location(self.state.resting_x()));
             native.settings.set(settings);
         }
