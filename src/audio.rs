@@ -3,8 +3,16 @@ use depet::{
     behavior::Sound,
     config::{Mode, Settings},
 };
+#[cfg(windows)]
 use std::ptr;
+#[cfg(windows)]
 use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn depet_stop_sound();
+    fn depet_play_sound(wav: *const u8, len: usize) -> bool;
+}
 
 #[derive(Default)]
 pub struct Voice {
@@ -29,6 +37,9 @@ impl Voice {
     pub fn stop(&mut self) {
         if self.active.is_some() {
             unsafe {
+                #[cfg(target_os = "macos")]
+                depet_stop_sound();
+                #[cfg(windows)]
                 PlaySoundW(ptr::null(), ptr::null_mut(), 0);
             }
             self.active = None;
@@ -41,6 +52,9 @@ impl Voice {
         } else if let Some(sound) = event {
             self.stop();
             let wav = clip(sound, settings.volume);
+            #[cfg(target_os = "macos")]
+            let ok = unsafe { i32::from(depet_play_sound(wav.as_ptr(), wav.len())) };
+            #[cfg(windows)]
             let ok = unsafe {
                 PlaySoundW(
                     wav.as_ptr().cast(),

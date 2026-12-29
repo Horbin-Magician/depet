@@ -1,10 +1,12 @@
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
+use std::os::windows::ffi::OsStrExt;
 use std::{
     fs,
     io::{self, Write},
-    os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
+#[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::{
     MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
 };
@@ -195,6 +197,15 @@ pub fn unix_seconds() -> u64 {
         .as_secs()
 }
 
+#[cfg(target_os = "macos")]
+pub fn directory() -> PathBuf {
+    std::env::home_dir()
+        .map(|home| home.join("Library/Application Support"))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("DePet")
+}
+
+#[cfg(windows)]
 pub fn directory() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -347,13 +358,27 @@ impl Store {
                 return Err(e);
             }
         }
+        if let Err(error) = Self::replace(&temp, path) {
+            let _ = fs::remove_file(&temp);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn replace(temp: &Path, path: &Path) -> io::Result<()> {
+        fs::rename(temp, path)
+    }
+
+    #[cfg(windows)]
+    fn replace(temp: &Path, path: &Path) -> io::Result<()> {
         let wide = |path: &Path| {
             path.as_os_str()
                 .encode_wide()
                 .chain([0])
                 .collect::<Vec<_>>()
         };
-        let (from, to) = (wide(&temp), wide(path));
+        let (from, to) = (wide(temp), wide(path));
         // Both names are NUL terminated and in the same directory.
         if unsafe {
             MoveFileExW(
@@ -363,9 +388,7 @@ impl Store {
             )
         } == 0
         {
-            let error = io::Error::last_os_error();
-            let _ = fs::remove_file(&temp);
-            return Err(error);
+            return Err(io::Error::last_os_error());
         }
         Ok(())
     }
@@ -527,18 +550,21 @@ mod tests {
         drop(file);
         assert!(Store::load(&dir).0.save(s).is_err());
         assert_eq!(fs::metadata(&path).unwrap().len(), 1024 * 1024 + 1);
-        // A sharing violation must not be mistaken for an absent file.
-        use std::os::windows::fs::OpenOptionsExt;
-        fs::write(&path, "{}").unwrap();
-        let lock = fs::File::options()
-            .read(true)
-            .share_mode(0)
-            .open(&path)
-            .unwrap();
-        let (mut blocked, _) = Store::load(&dir);
-        drop(lock);
-        assert!(blocked.save(s).is_err());
-        assert_eq!(fs::read_to_string(&path).unwrap(), "{}");
+        #[cfg(windows)]
+        {
+            // A sharing violation must not be mistaken for an absent file.
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::write(&path, "{}").unwrap();
+            let lock = fs::File::options()
+                .read(true)
+                .share_mode(0)
+                .open(&path)
+                .unwrap();
+            let (mut blocked, _) = Store::load(&dir);
+            drop(lock);
+            assert!(blocked.save(s).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), "{}");
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 }

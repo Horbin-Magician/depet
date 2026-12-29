@@ -37,6 +37,15 @@ fn main() -> Result<()> {
     // Still.Head computes stroke coverage in device pixels. Render each size
     // directly so the tiny tray icon keeps the same eye and outline weights.
     cat.portrait();
+    if std::env::args_os().any(|a| a == "--iconset") {
+        for points in [16, 32, 128, 256, 512] {
+            for (scale, suffix) in [(1, ""), (2, "@2x")] {
+                let name = format!("icon_{points}x{points}{suffix}.png");
+                render(&cat, points * scale)?.save(dir.join(name))?;
+            }
+        }
+        return Ok(());
+    }
     let mut frames = Vec::new();
     for side in [16, 20, 24, 32, 40, 48, 64, 96, 128, 256] {
         let rgba = render(&cat, side)?;

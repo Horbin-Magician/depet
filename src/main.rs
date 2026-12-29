@@ -1,22 +1,31 @@
-//! DePet — an offline, non-activating Windows companion.
-#![cfg_attr(not(test), windows_subsystem = "windows")]
+//! DePet — an offline, non-activating desktop companion.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 mod audio;
+#[cfg_attr(target_os = "macos", path = "macos/desktop.rs")]
 mod desktop;
 mod drag;
+#[cfg_attr(target_os = "macos", path = "macos/effects.rs")]
 mod effects;
 mod explorer;
 mod graphics;
+mod input;
 mod ledges;
+#[cfg(windows)]
 mod mask;
+#[cfg_attr(target_os = "macos", path = "macos/native.rs")]
 mod native;
 mod orbit;
 mod overlay;
 mod persist;
 mod preferences;
 mod screen;
+#[cfg_attr(target_os = "macos", path = "macos/session.rs")]
 mod session;
+#[cfg(windows)]
 mod shadow;
+#[cfg_attr(target_os = "macos", path = "macos/startup.rs")]
 mod startup;
+#[cfg(windows)]
 mod tray;
 mod visibility;
 
@@ -106,6 +115,15 @@ fn eco_mode(power: Power, battery: bool, software: bool) -> bool {
     power == Power::Eco || (power == Power::Auto && (battery || software))
 }
 
+#[cfg(target_os = "macos")]
+fn on_battery() -> bool {
+    unsafe extern "C" {
+        fn depet_conserve_power() -> bool;
+    }
+    unsafe { depet_conserve_power() }
+}
+
+#[cfg(windows)]
 fn on_battery() -> bool {
     use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     let mut state = SYSTEM_POWER_STATUS::default();
@@ -120,6 +138,12 @@ impl Companion {
         session: session::Session,
         cx: &mut Context<Self>,
     ) -> Self {
+        #[cfg(target_os = "macos")]
+        cx.on_app_quit(|view, _| {
+            view.flush();
+            async {}
+        })
+        .detach();
         let (store, mut settings) = Store::load(&launch.dir);
         let store = persist::Writer::new(store);
         settings.expire_quiet(config::unix_seconds());
@@ -331,6 +355,11 @@ impl Companion {
                 _ => {}
             }
             match event {
+                #[cfg(target_os = "macos")]
+                Event::Exit => {
+                    cx.quit();
+                    return Cadence::Rest;
+                }
                 Event::Preferences => self.show_preferences(cx),
                 Event::Explore => self.explorer.requested = true,
                 Event::Yarn => self.state.toggle_ball(),
@@ -537,6 +566,12 @@ impl Companion {
         }
     }
 
+    fn flush(&mut self) {
+        if let Some(store) = self.store.take() {
+            store.finish(self.desktop.native.settings.get());
+        }
+    }
+
     fn save_if_due(&mut self, now: Instant) {
         if now < self.next_save {
             return;
@@ -563,9 +598,7 @@ impl Companion {
 
 impl Drop for Companion {
     fn drop(&mut self) {
-        if let Some(store) = self.store.take() {
-            store.finish(self.desktop.native.settings.get());
-        }
+        self.flush();
     }
 }
 
@@ -587,6 +620,15 @@ fn main() {
     let Some(session) = session::Session::start(&dir, preferences) else {
         return;
     };
+    #[cfg(target_os = "macos")]
+    let graphics = match Graphics::new(false) {
+        Ok(graphics) => graphics,
+        Err(error) => {
+            eprintln!("DePet: {error}");
+            return;
+        }
+    };
+    #[cfg(windows)]
     let Ok(graphics) = Graphics::new(args.iter().any(|s| s == "--software-3d")) else {
         use windows_sys::{
             Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW},
@@ -607,7 +649,18 @@ fn main() {
         dir,
         graphics,
     };
-    gpui_platform::application().run(move |cx: &mut App| {
+    let app = gpui_platform::application();
+    #[cfg(target_os = "macos")]
+    let app = {
+        // GPUI maps this initial windowing request to NSApplication's accessory policy.
+        let app = app.with_windowing(WindowingRequest::Headless);
+        let reopen = session.reopen.clone();
+        app.on_reopen(move |_| reopen.set(true));
+        app
+    };
+    app.run(move |cx: &mut App| {
+        #[cfg(target_os = "macos")]
+        preferences::bind_keys(cx);
         let options = popup_options(cx);
         cx.open_window(options, move |window, cx| {
             let id = window.window_handle().window_id();
@@ -632,6 +685,8 @@ fn popup_options(cx: &mut App) -> WindowOptions {
         focus: false,
         show: false,
         is_resizable: false,
+        #[cfg(target_os = "macos")]
+        is_movable: false,
         window_background: WindowBackgroundAppearance::Transparent,
         inactive_frame_interval: None,
         ..Default::default()

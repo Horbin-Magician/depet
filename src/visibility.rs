@@ -1,9 +1,14 @@
 //! Fullscreen decisions use only window geometry, process id and shell class.
 //! The independent reasons to hide never undo each other.
-use crate::screen::{Screen, monitor_at};
+#[cfg(target_os = "macos")]
+use crate::screen::Rect;
+use crate::screen::Screen;
+#[cfg(windows)]
+use crate::screen::monitor_at;
 use std::time::{Duration, Instant};
+#[cfg(windows)]
 use windows_sys::Win32::{
-    Foundation::{POINT, RECT},
+    Foundation::{POINT, RECT as Rect},
     UI::WindowsAndMessaging::*,
 };
 
@@ -61,13 +66,14 @@ impl Visibility {
     }
 }
 
-fn fills(bounds: RECT, monitor: RECT) -> bool {
+fn fills(bounds: Rect, monitor: Rect) -> bool {
     bounds.left <= monitor.left + 1
         && bounds.top <= monitor.top + 1
         && bounds.right >= monitor.right - 1
         && bounds.bottom >= monitor.bottom - 1
 }
 
+#[cfg(windows)]
 pub fn fullscreen(screen: Screen) -> bool {
     unsafe {
         let front = GetForegroundWindow();
@@ -88,7 +94,7 @@ pub fn fullscreen(screen: Screen) -> bool {
         {
             return false;
         }
-        let mut bounds = RECT::default();
+        let mut bounds = Rect::default();
         if GetWindowRect(front, &mut bounds) == 0 {
             return false;
         }
@@ -114,12 +120,19 @@ pub fn fullscreen(screen: Screen) -> bool {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub fn fullscreen(screen: Screen) -> bool {
+    screen.monitor().is_some_and(|monitor| {
+        crate::ledges::windows().any(|w| w.front && fills(w.bounds, monitor))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn fullscreen_is_monitor_specific_and_excludes_the_taskbar_gap() {
-        let monitor = RECT {
+        let monitor = Rect {
             left: -1080,
             top: -500,
             right: 0,
@@ -127,14 +140,14 @@ mod tests {
         };
         assert!(fills(monitor, monitor));
         assert!(!fills(
-            RECT {
+            Rect {
                 bottom: 1372,
                 ..monitor
             },
             monitor
         ));
         assert!(!fills(
-            RECT {
+            Rect {
                 left: 0,
                 top: 0,
                 right: 1920,

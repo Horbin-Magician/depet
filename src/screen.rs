@@ -2,8 +2,9 @@
 use depet::config::Settings;
 use depet::model::{FOOT, SIDE};
 use depet::physics::{Body, PET_MARGIN, World};
+#[cfg(windows)]
 use windows_sys::Win32::{
-    Foundation::{LPARAM, POINT, RECT},
+    Foundation::{LPARAM, POINT, RECT as Rect},
     Graphics::Gdi::{
         EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
         MonitorFromPoint,
@@ -27,11 +28,13 @@ pub struct Screen {
     pub scale: f32,
 }
 
+#[cfg(windows)]
 pub fn cursor() -> Option<[i32; 2]> {
     let mut point = POINT::default();
     (unsafe { GetCursorPos(&mut point) } != 0).then_some([point.x, point.y])
 }
 
+#[cfg(windows)]
 pub fn monitor_at(point: POINT) -> Option<(HMONITOR, MONITORINFO)> {
     let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) };
     let mut info = MONITORINFO {
@@ -68,8 +71,9 @@ impl Screen {
         self
     }
 
+    #[cfg(windows)]
     pub fn all(zoom: u16) -> Vec<Self> {
-        unsafe extern "system" fn visit(_: HMONITOR, _: HDC, rect: *mut RECT, data: LPARAM) -> i32 {
+        unsafe extern "system" fn visit(_: HMONITOR, _: HDC, rect: *mut Rect, data: LPARAM) -> i32 {
             // The vector is local to this synchronous enumeration.
             unsafe {
                 let r = *rect;
@@ -96,6 +100,7 @@ impl Screen {
             .collect()
     }
 
+    #[cfg(windows)]
     pub fn resolve(at: [i32; 2], zoom: u16) -> Option<Self> {
         let (m, info) = monitor_at(POINT { x: at[0], y: at[1] })?;
         let mut x = 96;
@@ -106,7 +111,7 @@ impl Screen {
         Some(Self::from_rect(info.rcWork, zoom, x))
     }
 
-    fn from_rect(rect: RECT, zoom: u16, dpi: u32) -> Self {
+    fn from_rect(rect: Rect, zoom: u16, dpi: u32) -> Self {
         let work = [rect.left, rect.top, rect.right, rect.bottom];
         let limit = ((work[2] - work[0]) as f32 / SIDE).min((work[3] - work[1]) as f32 / FOOT);
         let scale = (zoom as f32 * dpi as f32 / 9600.)
@@ -179,6 +184,75 @@ impl Screen {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct Rect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+struct Display {
+    frame: Rect,
+    work: Rect,
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn depet_displays(out: *mut Display, capacity: usize) -> usize;
+    fn depet_cursor(point: *mut i32);
+}
+
+#[cfg(target_os = "macos")]
+pub fn cursor() -> Option<[i32; 2]> {
+    let mut point = [0; 2];
+    unsafe { depet_cursor(point.as_mut_ptr()) };
+    Some(point)
+}
+
+#[cfg(target_os = "macos")]
+impl Display {
+    fn list() -> impl Iterator<Item = Self> {
+        let mut displays = [Self::default(); 32];
+        let count = unsafe { depet_displays(displays.as_mut_ptr(), displays.len()) };
+        displays.into_iter().take(count)
+    }
+
+    fn nearest([x, y]: [i32; 2]) -> Option<Self> {
+        Self::list().min_by_key(|d| {
+            let r = d.frame;
+            let dx = x.abs_diff(x.clamp(r.left, r.right - 1)) as u64;
+            let dy = y.abs_diff(y.clamp(r.top, r.bottom - 1)) as u64;
+            (dx * dx).saturating_add(dy * dy)
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Screen {
+    // AppKit layout, global mouse locations and Quartz window lists use points.
+    // Only the final image rasterization multiplies by the backing scale.
+    pub fn all(zoom: u16) -> Vec<Self> {
+        Display::list()
+            .map(|d| Self::from_rect(d.work, zoom, 96))
+            .collect()
+    }
+
+    pub fn resolve(at: [i32; 2], zoom: u16) -> Option<Self> {
+        Some(Self::from_rect(Display::nearest(at)?.work, zoom, 96))
+    }
+
+    pub fn monitor(self) -> Option<Rect> {
+        let [l, t, r, b] = self.work;
+        Some(Display::nearest([l + (r - l) / 2, t + (b - t) / 2])?.frame)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,7 +292,7 @@ mod tests {
         for dpi in [96, 120, 144, 192] {
             for zoom in 50..=300 {
                 let s = Screen::from_rect(
-                    RECT {
+                    Rect {
                         left: -1920,
                         top: -250,
                         right: 0,
@@ -237,7 +311,7 @@ mod tests {
     #[test]
     fn large_cat_fits_small_work_area() {
         let s = Screen::from_rect(
-            RECT {
+            Rect {
                 left: 24,
                 top: 0,
                 right: 710,
@@ -254,25 +328,25 @@ mod tests {
     fn restore_survives_unplug_portrait_and_all_taskbar_edges() {
         let saved = [-1440, 777];
         let layouts = [
-            RECT {
+            Rect {
                 left: 48,
                 top: -200,
                 right: 1080,
                 bottom: 1720,
             },
-            RECT {
+            Rect {
                 left: 0,
                 top: -152,
                 right: 1080,
                 bottom: 1720,
             },
-            RECT {
+            Rect {
                 left: 0,
                 top: -200,
                 right: 1032,
                 bottom: 1720,
             },
-            RECT {
+            Rect {
                 left: 0,
                 top: -200,
                 right: 1080,

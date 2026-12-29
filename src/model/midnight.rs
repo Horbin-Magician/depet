@@ -25,6 +25,7 @@ pub(super) struct Prim {
     info: Float4,
 }
 
+#[cfg(windows)]
 impl Prim {
     /// Conservative overlap in the shader's unscaled coordinates. Keep
     /// room for the blended seams, the outline and the soft ground shadow.

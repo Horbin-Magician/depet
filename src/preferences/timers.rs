@@ -85,7 +85,7 @@ impl Preferences {
                 .justify_between()
                 .child(
                     div()
-                        .font_family("Segoe UI")
+                        .font_family(LATIN_FONT)
                         .text_size(px(34.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(format!("{:02}:{:02}", seconds / 60, seconds % 60)),

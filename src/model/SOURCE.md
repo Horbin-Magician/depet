@@ -11,4 +11,6 @@
 | Effects.cs、Languages/zh-Hans.json | 喵叫气泡、爱心、睡眠和拍击标记 |
 | promo/main.swift | 角色海报中 Midnight 的站姿、时间点和方向 |
 
+macOS 构建由 `build.rs` 从同一份 `cat.hlsl`、`lighting.hlsl` 提取角色着色和毛线纹理函数，结合 `src/macos/shaders.metal` 的 Metal 入口生成内嵌源码。毛线球用解析球面投影。角色、偏好设置头像和程序图标共用投影数据。气泡和反应标记由 Core Graphics 绘制。
+
 源目录仅用于读取。打包后的程序可离线运行，运行时不加载外部 C# 项目。所提供的版本未附明确的授权文件，当前交付仅在本地使用，未对外发布。

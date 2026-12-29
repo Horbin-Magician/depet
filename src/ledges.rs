@@ -2,6 +2,7 @@
 //! We do not request captions, paths, client pixels or accessibility trees.
 use crate::screen::Screen;
 use depet::{behavior::Ledge, physics::PET_MARGIN};
+#[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, RECT},
     Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
@@ -15,6 +16,7 @@ struct Frame {
     standable: bool,
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> i32 {
     // EnumWindows calls synchronously. No borrowed state survives the call.
     unsafe {
@@ -123,11 +125,46 @@ fn project(screen: Screen, frames: &[Frame]) -> Vec<Ledge> {
     ledges
 }
 
+#[cfg(windows)]
 pub fn visible(screen: Screen) -> Vec<Ledge> {
     let mut frames = Vec::<Frame>::with_capacity(24);
     unsafe {
         EnumWindows(Some(visit), (&raw mut frames) as LPARAM);
     }
+    project(screen, &frames)
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Default, Clone, Copy)]
+#[repr(C)]
+pub struct MacWindow {
+    pub bounds: crate::screen::Rect,
+    id: u32,
+    pub front: bool,
+}
+
+#[cfg(target_os = "macos")]
+pub fn windows() -> impl Iterator<Item = MacWindow> {
+    unsafe extern "C" {
+        fn depet_windows(out: *mut MacWindow, capacity: usize) -> usize;
+    }
+    let mut windows = [MacWindow::default(); 128];
+    let count = unsafe { depet_windows(windows.as_mut_ptr(), windows.len()) };
+    windows.into_iter().take(count)
+}
+
+#[cfg(target_os = "macos")]
+pub fn visible(screen: Screen) -> Vec<Ledge> {
+    let frames: Vec<_> = windows()
+        .map(|window| {
+            let r = window.bounds;
+            Frame {
+                id: window.id as usize,
+                bounds: [r.left, r.top, r.right, r.bottom],
+                standable: true,
+            }
+        })
+        .collect();
     project(screen, &frames)
 }
 

@@ -1,8 +1,10 @@
 //! Midnight uses projected 3D bones. Toys use a separate indexed mesh pass.
+#[cfg_attr(target_os = "macos", path = "../macos/renderer.rs")]
 mod gpu;
 mod midnight;
 pub use gpu::{Renderer, SurfaceBuffer};
 pub use midnight::Reaction;
+#[cfg(windows)]
 mod mesh;
 use crate::rig::Rig;
 use glam::Quat;
@@ -21,7 +23,7 @@ pub struct Model {
 }
 
 impl Model {
-    /// Classify a click in top-left-relative client fractions. The HWND
+    /// Classify a click in top-left-relative client fractions. The rendered
     /// silhouette has already excluded shadows, holes and decorations.
     pub fn touch_zone(rig: &Rig, orbit: f32, relative: [f32; 2]) -> crate::interaction::Zone {
         let mut frame = Frame::default();
@@ -66,5 +68,20 @@ impl Model {
         self.cat.prims.clear();
         self.cat.reaction = None;
         self.spin = Quat::from_rotation_z(-spin) * Quat::from_rotation_y(0.4 * spin.sin());
+    }
+}
+
+impl Renderer {
+    pub fn straighten(bgra: &mut [u8]) {
+        // The native renderers emit premultiplied
+        // BGRA. GPUI expects straight components for its texture sampling.
+        for px in bgra.as_chunks_mut::<4>().0 {
+            let a = px[3] as u16;
+            if a != 0 && a < 255 {
+                for c in &mut px[..3] {
+                    *c = ((u16::from(*c) * 255 + a / 2) / a).min(255) as u8;
+                }
+            }
+        }
     }
 }

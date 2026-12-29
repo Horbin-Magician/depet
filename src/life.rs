@@ -5,6 +5,7 @@ use crate::{
     config::{Mode, Settings},
 };
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
 use windows_sys::Win32::{Foundation::SYSTEMTIME, System::SystemInformation::GetLocalTime};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,6 +15,27 @@ pub struct LocalTime {
 }
 
 impl LocalTime {
+    #[cfg(target_os = "macos")]
+    pub fn now() -> Self {
+        let now = crate::config::unix_seconds() as libc::time_t;
+        let mut local = std::mem::MaybeUninit::uninit();
+        // localtime_r writes a caller-owned tm, respecting the system time zone.
+        let t = unsafe {
+            if libc::localtime_r(&now, local.as_mut_ptr()).is_null() {
+                return Self {
+                    date: 19700101,
+                    hour: 0,
+                };
+            }
+            local.assume_init()
+        };
+        Self {
+            date: ((t.tm_year + 1900) * 10000 + (t.tm_mon + 1) * 100 + t.tm_mday) as u32,
+            hour: t.tm_hour as u8,
+        }
+    }
+
+    #[cfg(windows)]
     pub fn now() -> Self {
         let mut t = SYSTEMTIME::default();
         unsafe {

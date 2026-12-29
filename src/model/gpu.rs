@@ -126,21 +126,6 @@ impl Targets {
         Ok(bgra)
     }
 }
-impl Renderer {
-    pub fn straighten(bgra: &mut [u8]) {
-        // cat.hlsl and the transparent MSAA resolve both emit premultiplied
-        // BGRA. GPUI expects straight components for its texture sampling.
-        for px in bgra.as_chunks_mut::<4>().0 {
-            let a = px[3] as u16;
-            if a != 0 && a < 255 {
-                for c in &mut px[..3] {
-                    *c = ((u16::from(*c) * 255 + a / 2) / a).min(255) as u8;
-                }
-            }
-        }
-    }
-}
-
 fn immutable<T: bytemuck::Pod>(
     device: &ID3D11Device,
     kind: D3D11_BIND_FLAG,

@@ -12,6 +12,38 @@ use gpui::{prelude::*, *};
 use std::rc::Rc;
 use std::sync::Arc;
 
+#[cfg(target_os = "macos")]
+actions!(depet, [ClosePreferences, QuitDePet]);
+
+#[cfg(target_os = "macos")]
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("cmd-w", ClosePreferences, None),
+        KeyBinding::new("escape", ClosePreferences, None),
+        KeyBinding::new("cmd-q", QuitDePet, None),
+    ]);
+    // A click can leave no focused child. Keep window commands available
+    // without adding a keyboard monitor to the desktop panel.
+    cx.on_action(|_: &ClosePreferences, cx| {
+        if let Some(handle) = cx.active_window().and_then(|h| h.downcast::<Preferences>()) {
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            });
+        }
+    });
+    cx.on_action(|_: &QuitDePet, cx| cx.quit());
+}
+
+const UI_FONT: &str = if cfg!(target_os = "macos") {
+    "PingFang SC"
+} else {
+    "Microsoft YaHei UI"
+};
+const LATIN_FONT: &str = if cfg!(target_os = "macos") {
+    ".SystemUIFont"
+} else {
+    "Segoe UI"
+};
 const BG: u32 = 0x191920;
 const PANEL: u32 = 0x24242e;
 const INSET: u32 = 0x31313e;
@@ -266,6 +298,11 @@ impl Preferences {
             }
             Edit::Shortcut => s.shortcut = !s.shortcut,
             Edit::Startup => {
+                #[cfg(target_os = "macos")]
+                if self.startup.is_none() {
+                    startup::open_settings();
+                    return;
+                }
                 if let Some(old) = self.startup {
                     if startup::set(!old).is_ok() {
                         self.startup = Some(!old);
@@ -777,7 +814,7 @@ impl Preferences {
             ),
             Self::row(
                 "夜间时段",
-                "按 Windows 本地时间计算",
+                "按系统本地时间计算",
                 Self::button(
                     cx,
                     94,
@@ -886,6 +923,11 @@ impl Preferences {
         let startup = if let Some(on) = self.startup {
             Self::toggle(cx, 41, on, Edit::Startup, "开机启动")
         } else {
+            #[cfg(target_os = "macos")]
+            {
+                Self::button(cx, 41, "登录项…", Edit::Startup, false).into_any_element()
+            }
+            #[cfg(windows)]
             div()
                 .text_color(rgb(SUB))
                 .child("启动项不可用")
@@ -897,10 +939,17 @@ impl Preferences {
                 "退出全屏后自动回到桌面",
                 Self::toggle(cx, 40, s.hide_fullscreen, Edit::Fullscreen, "全屏时隐藏"),
             ),
+            #[cfg(windows)]
             Self::row("开机启动", "登录 Windows 后启动当前程序", startup),
+            #[cfg(target_os = "macos")]
+            Self::row("开机启动", startup::hint(), startup),
             Self::row(
                 "全局召回快捷键",
-                "Ctrl + Alt + Shift + D",
+                if cfg!(target_os = "macos") {
+                    "Control + Option + Shift + D"
+                } else {
+                    "Ctrl + Alt + Shift + D"
+                },
                 Self::toggle(cx, 42, s.shortcut, Edit::Shortcut, "全局召回快捷键"),
             ),
             Self::row(
@@ -959,6 +1008,9 @@ impl Render for Preferences {
             Mode::Follow => "沿底边追随鼠标，拖动后暂停跟随 3 秒。",
             Mode::Stay => "留在你放下的位置，安静陪伴。",
             Mode::Quiet if s.quiet_until > 0 => "定时勿扰中，到时将自动恢复之前的模式。",
+            Mode::Quiet if cfg!(target_os = "macos") => {
+                "趴睡、静音并穿透鼠标。在菜单栏选择「恢复交互」。"
+            }
             Mode::Quiet => "趴睡、静音并穿透鼠标。单击托盘猫脸即可恢复。",
         };
         let hint = if s.mode == Mode::Quiet && s.quiet_until > 0 {
@@ -1022,7 +1074,7 @@ impl Render for Preferences {
             .bg(rgb(BG))
             .text_color(rgb(TEXT))
             .text_size(px(14.))
-            .font_family("Microsoft YaHei UI")
+            .font_family(UI_FONT)
             .flex()
             .flex_col()
             .child(
@@ -1051,7 +1103,7 @@ impl Render for Preferences {
                                             .flex_1()
                                             .child(
                                                 div()
-                                                    .font_family("Segoe UI")
+                                                    .font_family(LATIN_FONT)
                                                     .text_size(px(26.))
                                                     .font_weight(FontWeight::BOLD)
                                                     .child("DePet"),

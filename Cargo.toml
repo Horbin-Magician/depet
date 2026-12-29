@@ -3,9 +3,12 @@ name = "depet"
 version = "1.0.0"
 edition = "2024"
 publish = false
-description = "DePet desktop companion for Windows 11"
+description = "DePet desktop companion for Windows 11 and macOS"
 
-[build-dependencies]
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1"
+
+[target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
 windows = { version = "0.62", features = ["Win32_Graphics_Direct3D_Fxc"] }
 
@@ -16,11 +19,17 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rand = { version = "0.9", features = ["small_rng"] }
 gpui = "=0.3.0"
-gpui_platform = "=0.3.0"
 raw-window-handle = "0.6"
 bytemuck = { version = "1.25", features = ["derive"] }
 glam = "0.30"
 image = { version = "0.25", default-features = false, features = ["png","ico","gif"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit"] }
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+gpui_platform = "=0.3.0"
 windows = { version = "0.62", features = [
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",

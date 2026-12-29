@@ -1,6 +1,6 @@
 # DePet 1.0.0 · Midnight
 
-一只住在 Windows 11 桌面上的黑猫。Midnight 会洗脸、伸懒腰、打盹、追毛线球，也能在你专注时安静趴下。保留系统光标，离线运行，无需账号，默认静音。
+一只住在 macOS 和 Windows 11 桌面上的黑猫。Midnight 会洗脸、伸懒腰、打盹、追毛线球，也能在你专注时安静趴下。保留系统光标，离线运行，无需账号，默认静音。
 
 <img src="docs/play.gif" width="620" alt="Midnight 注视被提起的毛线球，抬爪够球，压低身体扑向落地的球，最后回到原位">
 
@@ -8,13 +8,15 @@
 
 ## 第一次使用
 
-从本地 `dist/DePet-1.0.0-windows-x64.zip` 解压整个文件夹，双击 **DePet.exe**。也可以直接运行 `dist/DePet-1.0.0-windows-x64/DePet.exe`。如果已有旧版在运行，请先从托盘退出旧版。同一用户会话的同一数据目录只启动一个实例。
+**macOS**　双击 `dist/DePet.app`，或解压 `dist/DePet-1.0.0-macos-arm64.zip` 后，将 **DePet.app** 拖到「应用程序」。应用包要求 macOS 13 或更高版本和 Metal，本机打包的 arm64 版本适用于 Apple 芯片。桌宠在菜单栏显示猫形图标，没有 Dock 图标。
 
-- **打开设置**　右键猫身或托盘猫脸，选择「偏好设置」。可用 Tab、Shift + Tab、回车、空格和 Esc。关闭设置窗口后桌宠继续运行。
-- **找回小猫**　再次双击程序即可召回到鼠标所在屏幕。单击托盘猫脸可恢复显示或取消穿透、勿扰。Windows 可能把猫脸放在隐藏图标区。
+**Windows 11**　从本地 `dist/DePet-1.0.0-windows-x64.zip` 解压整个文件夹，双击 **DePet.exe**。也可以直接运行 `dist/DePet-1.0.0-windows-x64/DePet.exe`。如果已有旧版在运行，请先从托盘退出旧版。同一用户会话的同一数据目录只启动一个实例。
+
+- **打开设置**　右键猫身，或打开 macOS 菜单栏猫形图标、Windows 托盘猫脸的菜单，选择「偏好设置」。可用 Tab、Shift + Tab、回车、空格和 Esc。关闭设置窗口后桌宠继续运行。
+- **找回小猫**　再次双击程序即可召回到鼠标所在屏幕。macOS 菜单栏中选「显示桌宠」「恢复交互」或「召回到当前屏幕」。Windows 单击托盘猫脸可恢复显示或取消穿透、勿扰。Windows 可能把猫脸放在隐藏图标区。
 - **临时让开**　右键选择「鼠标穿透」，或者在「活动模式」子菜单里选择勿扰 15 分钟、30 分钟或 1 小时。
 - **调整视角**　按住 Shift 并用鼠标左键横拖猫身。Shift 单击回正。右键选择「转一圈」自动环绕后回到原视角。
-- **完全退出**　右键托盘图标，选择「退出 DePet」。无需安装或管理员权限。
+- **完全退出**　在菜单栏或托盘菜单选择「退出 DePet」。macOS 还可在偏好设置窗口使用 ⌘Q 退出，⌘W 只关闭设置。无需安装或管理员权限。
 
 ## 和 Midnight 相处
 
@@ -47,7 +49,7 @@
 | 桌面 | 窗口探索、跨屏移动和智能避让默认关闭。还可设置定时勿扰、活动范围和禁入带 |
 | 陪伴 | 本地记忆和每日问候默认开启。可以暂停记忆或二次确认清除。跟随作息和夜间静音分别开启，共用夜间时段，默认 23:00 到次日 07:00 |
 | 计时 | 专注 25 分钟、休息 5 分钟、倒计时 10 分钟。喝水、久坐和护眼提醒默认关闭，可分别设置 |
-| 系统 | 默认在所在屏幕出现全屏应用时自动隐藏。登录启动和全局召回快捷键 Ctrl + Alt + Shift + D 需主动开启。帧率策略默认自动 |
+| 系统 | 默认在所在屏幕出现全屏应用时自动隐藏。登录启动和全局召回快捷键需主动开启。macOS 使用 Control + Option + Shift + D，Windows 使用 Ctrl + Alt + Shift + D。帧率策略默认自动 |
 
 **窗口和屏幕。** 在自由模式开启「窗口探索」后，可用「换个落点」让小猫尝试跳到附近的窗口。需要足够宽且上方留空的可见窗口边缘。小猫会随窗移动，失去支撑会落下。左右活动边界和一条贯穿工作区高度的禁入带按屏幕宽度百分比设置。小猫在当前连通区域活动，拖到另一侧可以换区。空间不足时会缩小以适应区域。自定义活动区域期间暂停自动跨屏。
 
@@ -59,15 +61,34 @@
 
 ## 本地数据、升级和卸载
 
-- 设置目录为 `%LOCALAPPDATA%\DePet`。主文件 `settings.json` 保存偏好、位置和可选的陪伴统计。旧版字段会在下次保存时迁移。程序不保存鼠标轨迹、窗口标题、其他应用的内容或按键记录。
+- macOS 设置目录为 `~/Library/Application Support/DePet`，Windows 为 `%LOCALAPPDATA%\DePet`。主文件 `settings.json` 保存偏好、位置和可选的陪伴统计。旧版字段会在下次保存时迁移。程序不保存鼠标轨迹、窗口标题、其他应用的内容或按键记录。
 - 陪伴统计包括相识日、活跃天数、累计时长、问候日期、亲密度与分时段互动计数。「陪伴 → 清除记忆」连续确认两次后清除统计并暂停记录，保留偏好。
 - `settings.backup.json` 自动备份偏好，排除陪伴统计和坐标。主文件丢失或损坏时尝试恢复。损坏文件保留为 `settings.broken-*.json`，可能包含旧数据。读取到更高版本、超大或被独占的配置时会保护原文件，本次更改可能无法保存。
 - **重置全部设置**时，退出桌宠后将整个数据目录改名。若要备份陪伴记录，退出后另存主文件。隐私清理时也请检查曾经留存的损坏副本和手动备份。
-- **移动或卸载**前，若启用了开机启动，请在原位置关闭该选项，再退出程序。删除解压文件夹可移除程序，本机数据目录可单独保留或清理。
+- **移动或卸载**前，若启用了开机启动，请在原位置关闭该选项，再退出程序。删除 DePet.app 或 Windows 解压文件夹可移除程序，本机数据目录可单独保留或清理。
 
 ## 从源码构建
 
-Windows 11 x64、Rust stable MSVC、Visual Studio C++ Build Tools、Windows SDK 和 PowerShell 7。项目锁定 GPUI 0.3.0。首次构建需获取 Cargo 依赖，打包还需 `rust-docs` 组件。已缓存依赖时可为 Cargo 命令添加 `--offline`，打包脚本可加 `-Offline`。
+项目通过 `rust-toolchain.toml` 选择 Rust 1.101.0，使用 rustup 时会自动获取该版本。首次构建还需获取 Cargo 依赖。
+
+### macOS
+
+安装 Xcode Command Line Tools 和 rustup，打包另需 Python 3。Metal 着色器在启动时由系统编译，无需单独安装 Xcode Metal 工具链。
+
+~~~sh
+cargo run --locked --release -- --settings
+cargo test --locked --all-targets
+cargo clippy --locked --all-targets -- -D warnings
+python3 scripts/package-macos.py
+~~~
+
+打包脚本按本机架构生成 `dist/DePet.app`、ZIP 和 SHA-256 校验文件，缓存齐全时可加 `--offline`。使用本机临时签名，未做 Developer ID 签名或 Apple 公证。启动独立实例可运行 `dist/DePet.app/Contents/MacOS/DePet --data-dir "$HOME/DePetTest" --settings`。macOS 不支持 Windows 的 WARP 软件渲染。
+
+**登录启动**　先把应用放到固定位置。如果系统允许直接注册，在「偏好设置 → 系统」开启开机启动。如果看到「登录项…」按钮，点击后在系统设置的「登录时打开」列表中手动添加 DePet.app。卸载前从同一处移除。
+
+### Windows
+
+Windows 11 x64、Rust MSVC、Visual Studio C++ Build Tools、Windows SDK 和 PowerShell 7。项目锁定 GPUI 0.3.0。打包还需 `rust-docs` 组件。已缓存依赖时可为 Cargo 命令添加 `--offline`，打包脚本可加 `-Offline`。
 
 ~~~powershell
 cargo run --locked --release
@@ -77,6 +98,6 @@ pwsh -NoProfile -File scripts/package.ps1
 
 命令行加 `--settings` 直接打开偏好设置。使用 `--data-dir "D:\DePetData"` 指向独立目录。若显示驱动不兼容，先退出桌宠，再用 `DePet.exe --software-3d` 启动，让 Windows WARP 接管模型渲染，CPU 占用可能增加。
 
-[技术方案](docs/plan.md) · [版本与交付说明](docs/release.md) · [角色来源](src/model/SOURCE.md) · [第三方声明](packaging/licenses/README.md)
+[技术方案](docs/plan.md) · [Windows 版本与交付说明](docs/release.md) · [角色来源](src/model/SOURCE.md) · [第三方声明](packaging/licenses/README.md)
 
-Midnight 角色和着色器来自本地提供的 [Cat Cursor](https://github.com/brocketdesign/cat-cursor) 源码。所提供副本未附明确授权文件，此构建仅在本机交付，未签名、未对外发布。猫叫和呼噜由 OpenAI Sound 生成，以本地 PCM 音效嵌入程序。
+Midnight 角色和着色器来自本地提供的 [Cat Cursor](https://github.com/brocketdesign/cat-cursor) 源码。所提供副本未附明确授权文件，此构建仅在本机交付，未对外发布。猫叫和呼噜由 OpenAI Sound 生成，以本地 PCM 音效嵌入程序。

@@ -6,7 +6,10 @@ use depet::{
     rig::Rig,
 };
 use gpui::RenderImage;
+#[cfg(target_os = "macos")]
+use std::io::Result;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
+#[cfg(windows)]
 use windows::core::Result;
 
 #[derive(Clone, Copy)]
@@ -80,9 +83,17 @@ impl Pipeline {
                         .paint(r, side, &mut bgra, marks, bounds)
                 })
                 .is_some();
+        // AppKit composites marks in place, including outside the mesh scissor.
+        #[cfg(target_os = "macos")]
+        if has_marks {
+            Renderer::straighten(&mut bgra);
+        } else {
+            surface.straighten(&mut bgra);
+        }
+        #[cfg(windows)]
         surface.straighten(&mut bgra);
-        let pixels =
-            image::RgbaImage::from_raw(side, side, bgra).expect("D3D11 returns one packed frame");
+        let pixels = image::RgbaImage::from_raw(side, side, bgra)
+            .expect("Renderer returns one packed frame");
         let image = Arc::new(RenderImage::new([image::Frame::new(pixels)]));
         Ok(Painted {
             image,
@@ -120,6 +131,7 @@ impl Graphics {
                 }
                 let mut replacement = Pipeline::new(pipeline.renderer.is_software())?;
                 let image = match replacement.paint(sprite, side, marks, power) {
+                    #[cfg(windows)]
                     Err(_) if !replacement.renderer.is_software() => {
                         replacement = Pipeline::new(true)?;
                         replacement.paint(sprite, side, marks, power)?

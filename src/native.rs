@@ -42,30 +42,7 @@ const MOVE: u32 = WM_APP + 0x32;
 const OVERLAY: u32 = WM_APP + 0x34;
 const SUMMON: u32 = WM_APP + 0x33;
 
-#[derive(Clone, Copy)]
-pub enum Event {
-    Release {
-        cursor: [i32; 2],
-        placement: Placement,
-        velocity: [f32; 2],
-    },
-    Tap(Zone),
-    Jump,
-    Recall,
-    Restore,
-    Stroke(Zone),
-    Roll,
-    Yarn,
-    Preferences,
-    Explore,
-    Sleep,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    Pet,
-    Yarn,
-}
+pub use crate::input::{Event, Role};
 
 pub fn z_order(topmost: bool) -> HWND {
     if topmost {
