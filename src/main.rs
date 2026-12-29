@@ -217,9 +217,7 @@ impl Companion {
             if !native.visible() {
                 return Cadence::Hidden;
             }
-            self.rig.age += dt;
-            self.rig.golden = native.golden.get();
-            self.rig.held = if native.dragging() { 1. } else { 0. };
+            self.rig.probe(dt, native.golden.get(), native.dragging());
             cx.notify();
             return Cadence::Walk;
         }

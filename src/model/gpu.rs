@@ -1,9 +1,13 @@
 //! Direct3D 11 offscreen pipeline. A single device services all of a pet's
 //! surfaces. Read back one resolved BGRA image for GPUI and the native hit mask.
-use super::{Model, Params, mesh::Vertex};
+use super::{
+    Model, Params,
+    mesh::Vertex,
+    midnight::{CAPACITY, Prim, Uniforms},
+};
 use windows::{
     Win32::{
-        Foundation::{E_FAIL, E_INVALIDARG, HMODULE},
+        Foundation::{E_FAIL, E_INVALIDARG, HMODULE, RECT},
         Graphics::{Direct3D::*, Direct3D11::*, Dxgi::Common::*},
     },
     core::{Error, Result, s},
@@ -11,9 +15,11 @@ use windows::{
 
 const VERTEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/props.vs"));
 const PIXEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/props.ps"));
+const CAT_VERTEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/cat.vs"));
+const CAT_PIXEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/cat.ps"));
 const COLOR: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 const DEPTH: DXGI_FORMAT = DXGI_FORMAT_D24_UNORM_S8_UINT;
-const MAX_VERTICES: usize = 32768;
+const MAX_VERTICES: usize = 2048;
 const MAX_INDICES: usize = MAX_VERTICES * 6;
 
 fn create<T>(make: impl FnOnce(*mut Option<T>) -> Result<()>) -> Result<T> {
@@ -26,13 +32,13 @@ struct Targets {
     side: u32,
     color: ID3D11Texture2D,
     view: ID3D11RenderTargetView,
-    depth: ID3D11DepthStencilView,
+    depth: Option<ID3D11DepthStencilView>,
     resolved: Option<ID3D11Texture2D>,
     staging: ID3D11Texture2D,
 }
 
 impl Targets {
-    fn new(device: &ID3D11Device, side: u32, samples: u32) -> Result<Self> {
+    fn new(device: &ID3D11Device, side: u32, samples: u32, mesh: bool) -> Result<Self> {
         let make = |format, bind: u32, n, read| {
             let desc = D3D11_TEXTURE2D_DESC {
                 Width: side,
@@ -60,9 +66,15 @@ impl Targets {
             create(|out| unsafe { device.CreateTexture2D(&desc, None, Some(out)) })
         };
         let color = make(COLOR, D3D11_BIND_RENDER_TARGET.0 as u32, samples, false)?;
-        let z = make(DEPTH, D3D11_BIND_DEPTH_STENCIL.0 as u32, samples, false)?;
         let view = create(|out| unsafe { device.CreateRenderTargetView(&color, None, Some(out)) })?;
-        let depth = create(|out| unsafe { device.CreateDepthStencilView(&z, None, Some(out)) })?;
+        let depth = if mesh {
+            let z = make(DEPTH, D3D11_BIND_DEPTH_STENCIL.0 as u32, samples, false)?;
+            Some(create(|out| unsafe {
+                device.CreateDepthStencilView(&z, None, Some(out))
+            })?)
+        } else {
+            None
+        };
         Ok(Self {
             side,
             color,
@@ -96,8 +108,8 @@ impl Targets {
             }
             context.Unmap(&self.staging, 0);
         }
-        // MSAA resolved over transparent black gives premultiplied edge
-        // pixels. GPUI samples straight BGRA and applies alpha when blending.
+        // cat.hlsl and the transparent MSAA resolve both emit premultiplied
+        // BGRA. GPUI expects straight components for its texture sampling.
         for px in bgra.as_chunks_mut::<4>().0 {
             let a = px[3] as u16;
             if a != 0 && a < 255 {
@@ -152,6 +164,14 @@ pub struct Renderer {
     vertices: Buffer,
     indices: Buffer,
     scene: Buffer,
+    mesh_vs: ID3D11VertexShader,
+    mesh_ps: ID3D11PixelShader,
+    layout: ID3D11InputLayout,
+    raster: ID3D11RasterizerState,
+    cat_vs: ID3D11VertexShader,
+    cat_ps: ID3D11PixelShader,
+    cat_u: Buffer,
+    cat_bones: Buffer,
     samples: u32,
     software: bool,
 }
@@ -169,9 +189,6 @@ impl Renderer {
     pub fn is_software(&self) -> bool {
         self.software
     }
-    pub fn samples(&self) -> u32 {
-        self.samples
-    }
 
     fn open(software: bool) -> Result<Self> {
         let driver = if software {
@@ -180,8 +197,7 @@ impl Renderer {
             D3D_DRIVER_TYPE_HARDWARE
         };
         let mut immediate = None;
-        // Each context is private to the renderer. COM keeps the shaders,
-        // vertex layout and rasterizer alive while they are bound.
+        // The two passes use separate shader pairs on the same private context.
         unsafe {
             let device = create(|out| {
                 D3D11CreateDevice(
@@ -217,6 +233,7 @@ impl Renderer {
                 CullMode: D3D11_CULL_NONE,
                 DepthClipEnable: true.into(),
                 MultisampleEnable: true.into(),
+                ScissorEnable: true.into(),
                 ..Default::default()
             };
             let raster = create(|out| device.CreateRasterizerState(&desc, Some(out)))?;
@@ -239,11 +256,15 @@ impl Renderer {
                 MAX_INDICES * size_of::<u32>(),
             )?;
             let scene = Buffer::new(&device, D3D11_BIND_CONSTANT_BUFFER, size_of::<Params>())?;
-            let constants = [Some(scene.data.clone())];
-            context.VSSetConstantBuffers(0, Some(&constants));
-            context.PSSetConstantBuffers(0, Some(&constants));
+            let cat_vs = create(|out| device.CreateVertexShader(CAT_VERTEX, None, Some(out)))?;
+            let cat_ps = create(|out| device.CreatePixelShader(CAT_PIXEL, None, Some(out)))?;
+            let cat_u = Buffer::new(&device, D3D11_BIND_CONSTANT_BUFFER, size_of::<Uniforms>())?;
+            let cat_bones = Buffer::new(
+                &device,
+                D3D11_BIND_CONSTANT_BUFFER,
+                CAPACITY * size_of::<Prim>(),
+            )?;
             context.RSSetState(&raster);
-            context.IASetInputLayout(&layout);
             context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             context.IASetVertexBuffers(
                 0,
@@ -253,14 +274,20 @@ impl Renderer {
                 Some(&0),
             );
             context.IASetIndexBuffer(&indices.data, DXGI_FORMAT_R32_UINT, 0);
-            context.VSSetShader(&vs, None);
-            context.PSSetShader(&ps, None);
             Ok(Self {
                 device,
                 context,
                 vertices,
                 indices,
                 scene,
+                mesh_vs: vs,
+                mesh_ps: ps,
+                layout,
+                raster,
+                cat_vs,
+                cat_ps,
+                cat_u,
+                cat_bones,
                 samples,
                 software,
             })
@@ -278,12 +305,18 @@ impl Renderer {
             return Err(Error::from(E_INVALIDARG));
         }
         let ctx = &self.context;
-        self.vertices.upload(ctx, &model.mesh.vertices)?;
-        self.indices.upload(ctx, &model.mesh.indices)?;
-        self.scene
-            .upload(ctx, std::slice::from_ref(&model.params))?;
-        if buffer.0.as_ref().is_none_or(|t| t.side != side) {
-            buffer.0 = Some(Targets::new(&self.device, side, self.samples)?);
+        let mesh = model.cat.prims.is_empty();
+        if buffer
+            .0
+            .as_ref()
+            .is_none_or(|t| t.side != side || t.depth.is_some() != mesh)
+        {
+            buffer.0 = Some(Targets::new(
+                &self.device,
+                side,
+                if mesh { self.samples } else { 1 },
+                mesh,
+            )?);
         }
         let target = buffer.0.as_ref().unwrap();
         let viewport = D3D11_VIEWPORT {
@@ -292,12 +325,52 @@ impl Renderer {
             MaxDepth: 1.,
             ..Default::default()
         };
+        let bounds = if mesh {
+            self.vertices.upload(ctx, &model.mesh.vertices)?;
+            self.indices.upload(ctx, &model.mesh.indices)?;
+            self.scene
+                .upload(ctx, std::slice::from_ref(&model.params))?;
+            [0, 0, side as i32, side as i32]
+        } else {
+            let u = model.cat.for_target(side);
+            self.cat_u.upload(ctx, std::slice::from_ref(&u))?;
+            self.cat_bones.upload(ctx, &model.cat.prims)?;
+            model.cat.bounds(u.view[0], side as i32)
+        };
+        let [left, top, right, bottom] = bounds;
         unsafe {
+            ctx.RSSetState(&self.raster);
             ctx.RSSetViewports(Some(&[viewport]));
-            ctx.OMSetRenderTargets(Some(&[Some(target.view.clone())]), &target.depth);
+            ctx.RSSetScissorRects(Some(&[RECT {
+                left,
+                top,
+                right,
+                bottom,
+            }]));
+            ctx.OMSetRenderTargets(Some(&[Some(target.view.clone())]), target.depth.as_ref());
             ctx.ClearRenderTargetView(&target.view, &[0.; 4]);
-            ctx.ClearDepthStencilView(&target.depth, D3D11_CLEAR_DEPTH.0, 1., 0);
-            ctx.DrawIndexedInstanced(model.mesh.indices.len() as u32, 2, 0, 0, 0);
+            if let Some(depth) = target.depth.as_ref() {
+                ctx.ClearDepthStencilView(depth, D3D11_CLEAR_DEPTH.0, 1., 0);
+                ctx.VSSetConstantBuffers(0, Some(&[Some(self.scene.data.clone())]));
+                ctx.IASetInputLayout(&self.layout);
+                ctx.VSSetShader(&self.mesh_vs, None);
+                ctx.PSSetShader(&self.mesh_ps, None);
+                ctx.DrawIndexedInstanced(model.mesh.indices.len() as u32, 2, 0, 0, 0);
+            } else {
+                // A single triangle covers the viewport. The shader evaluates
+                // the bone volumes, depth, outline and adaptive four-tap AA.
+                ctx.IASetInputLayout(None);
+                ctx.VSSetShader(&self.cat_vs, None);
+                ctx.PSSetShader(&self.cat_ps, None);
+                ctx.PSSetConstantBuffers(
+                    0,
+                    Some(&[
+                        Some(self.cat_u.data.clone()),
+                        Some(self.cat_bones.data.clone()),
+                    ]),
+                );
+                ctx.Draw(3, 0);
+            }
             ctx.OMSetRenderTargets(None, None);
         }
         target.read(ctx)

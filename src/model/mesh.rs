@@ -1,5 +1,4 @@
-//! Object-space primitives for the kitten. Meshes share a camera frame and a
-//! depth buffer. No camera-facing cutouts are used for the eyes, ears or tail.
+//! Indexed prop meshes for the yarn ball, floating hearts and sleep marks.
 use bytemuck::{Pod, Zeroable};
 use glam::{Quat, Vec3, vec3};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
@@ -7,21 +6,9 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Surface {
-    Coat = 1,
-    Head,
-    Chest,
-    Ear,
-    Eye,
-    Nose,
-    Mouth,
-    Tongue,
-    Lid,
-    Paw,
-    Pad,
-    Yarn,
+    Yarn = 1,
     Heart,
     Dream,
-    Smile,
 }
 
 #[repr(C)]
@@ -44,12 +31,6 @@ pub(super) struct Joint {
 impl Joint {
     pub fn new(center: Vec3, axes: Quat) -> Self {
         Self { center, axes }
-    }
-    pub fn at(self, offset: Vec3) -> Self {
-        Self::new(self.point(offset), self.axes)
-    }
-    pub fn rotate(self, rotation: Quat) -> Self {
-        Self::new(self.center, self.axes * rotation)
     }
     pub fn point(self, local: Vec3) -> Vec3 {
         self.center + self.axes * local
@@ -97,82 +78,13 @@ impl Mesh {
             for j in 0..segments {
                 let (s, c) = (TAU * j as f32 / segments as f32).sin_cos();
                 let unit = vec3(s * ring, y, c * ring);
-                let mut point = unit * radii;
-                let mut normal = unit / radii;
-                // The cheeks are wider below the eyes. Apply the inverse
-                // transpose of this displacement to keep highlights continuous.
-                let spread = match surface {
-                    Surface::Head => 0.12,
-                    Surface::Chest => 0.16,
-                    Surface::Nose => -0.42,
-                    _ => 0.,
-                };
-                let factor = 1. - y * spread;
-                point.x *= factor;
-                normal.x /= factor;
-                normal.y += normal.x * spread * radii.x * unit.x / radii.y;
-                self.point(joint, surface, point, normal.normalize(), unit);
-            }
-            if i > 0 {
-                self.connect(segments);
-            }
-        }
-    }
-
-    /// A shallow cornea, fitted to the cheek. The lip of each lens is embedded
-    /// in the head, so the far eye disappears naturally at profile angles.
-    pub fn eye(&mut self, joint: Joint, x: f32, open: f32) {
-        let sample = |u: f32, v: f32| {
-            let p = super::kitten::face_point(x + 8.65 * u, 0.65 + 9.4 * v * open);
-            p + Vec3::Z * (0.18 + open * 1.16 * (1. - u * u - v * v))
-        };
-        for ring in 0..=9 {
-            let r = ring as f32 / 9.;
-            for j in 0..40 {
-                let (s, c) = (TAU * j as f32 / 40.).sin_cos();
-                let (u, v) = (c * r, s * r);
-                let p = sample(u, v);
-                let normal = (sample(u + 0.01, v) - p)
-                    .cross(sample(u, v + 0.01) - p)
-                    .normalize();
-                self.point(joint, Surface::Eye, p, normal, vec3(u, v, 1. - r * r));
-            }
-            if ring > 0 {
-                self.connect(40);
-            }
-        }
-    }
-
-    /// Round-tipped, curved ear with thickness. Its inner colour is evaluated
-    /// on the front side of the ear surface, so it never shows through the back.
-    pub fn ear(&mut self, joint: Joint, side: f32) {
-        let segments = 32;
-        let profile = |t: f32| {
-            let w = (1. - t).max(0.).powf(0.68);
-            (
-                vec3(
-                    side * (13.8 * t - 1.4 * (PI * t).sin()),
-                    43. * t,
-                    -3.5 * t + 3. * t * t,
-                ),
-                vec3(18.4 * w, 0., 13.4 * w),
-            )
-        };
-        for i in 0..=20 {
-            let t = 1. - (1. - i as f32 / 20.).powi(2);
-            let (p, r) = profile(t);
-            for j in 0..segments {
-                let (s, c) = (TAU * j as f32 / segments as f32).sin_cos();
-                let ring = vec3(s, 0., c);
-                let (p1, r1) = profile(t + 0.0005);
-                let (p0, r0) = profile(t - 0.0005);
-                let tangent = p1 - p0 + (r1 - r0) * ring;
-                let normal = if i == 20 {
-                    Vec3::Y
-                } else {
-                    vec3(c * r.x, 0., -s * r.z).cross(tangent).normalize()
-                };
-                self.point(joint, Surface::Ear, p + ring * r, normal, vec3(s, t, c));
+                self.point(
+                    joint,
+                    surface,
+                    unit * radii,
+                    (unit / radii).normalize(),
+                    unit,
+                );
             }
             if i > 0 {
                 self.connect(segments);
@@ -213,9 +125,4 @@ impl Mesh {
             }
         }
     }
-}
-
-pub(super) fn cubic([a, b, c, d]: [Vec3; 4], t: f32) -> Vec3 {
-    let s = 1. - t;
-    a * (s * s * s) + b * (3. * s * s * t) + c * (3. * s * t * t) + d * (t * t * t)
 }

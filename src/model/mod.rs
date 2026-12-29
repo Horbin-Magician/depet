@@ -1,7 +1,6 @@
-//! DePet's procedural 3D model. Y points up, +Z is the kitten's forward
-//! direction before the turn and camera transforms. The unit is a logical pixel.
+//! Midnight uses projected 3D bones. Toys use a separate indexed mesh pass.
 mod gpu;
-mod kitten;
+mod midnight;
 pub use gpu::{Renderer, SurfaceBuffer};
 mod mesh;
 use crate::rig::Rig;
@@ -11,58 +10,57 @@ use mesh::{Joint, Mesh, Surface};
 
 pub const SIDE: f32 = 180.;
 pub const FOOT: f32 = 154.;
-const RIM: f32 = 2.35;
+use crate::behavior::Action;
+use midnight::{Crop, Frame};
 
 #[repr(C)]
 #[derive(Default, Clone, Copy, Pod, Zeroable)]
 struct Params {
     placement: [f32; 4],
-    eyes: [f32; 4],
-    head: [f32; 4],
-    body: [f32; 4],
 }
 
 #[derive(Default)]
 pub struct Model {
+    cat: Frame,
     mesh: Mesh,
     params: Params,
 }
 
 impl Model {
-    pub fn triangles(&self) -> usize {
-        self.mesh.indices.len() / 3
-    }
-
-    /// Extra yaw in radians is independent of the simulated direction. An
-    /// orbit can therefore expose the rear during any move, including sleep.
     pub fn kitten(&mut self, rig: &Rig, orbit: f32) {
-        self.mesh.clear();
-        self.params = Params::default();
-        self.build_kitten(rig, orbit);
-        self.fit(rig.held);
+        self.cat.build(rig, orbit, Crop::Desktop);
     }
 
-    fn fit(&mut self, held: f32) {
-        // Align the support point after projection, including during a roll.
-        let (mut low, mut high) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
-        for v in &self.mesh.vertices {
-            let p = Vec3::from_array(v.pos);
-            low = low.min(p);
-            high = high.max(p);
-        }
-        let size = high - low;
-        let floor = SIDE * 0.5 - FOOT + RIM - 10. * held;
-        let edge = SIDE * 0.5 - RIM - 1.5;
-        let scale = 1.0_f32.min((edge - floor) / size.y).min(2. * edge / size.x);
-        let shift = (-edge - low.x * scale).max(0.).min(edge - high.x * scale);
-        self.params.placement = [shift, floor - low.y * scale, scale, RIM];
+    pub fn studio(&mut self, rig: &Rig, orbit: f32) {
+        self.cat.build(rig, orbit, Crop::Studio);
+    }
+
+    pub fn thumbnail(&mut self, orbit: f32) {
+        let rig = Rig::still(Action::Watch, 0., -2.2);
+        self.cat.build(&rig, orbit, Crop::Thumb);
+    }
+
+    /// Standing pose used on the original Midnight character card.
+    pub fn card(&mut self) {
+        let rig = Rig::still(Action::Watch, 0.3, -2.2);
+        self.cat.build(&rig, 0., Crop::Card);
+    }
+
+    pub fn portrait(&mut self) {
+        let mut rig = Rig::still(Action::Sit, 0., -1.75);
+        rig.pose.head_pitch = 0.3;
+        rig.pose.head_roll = 0.1;
+        rig.pose.ear_back = 0.;
+        rig.pose.eye_open = 1.;
+        rig.shadow = 0.;
+        self.cat.build(&rig, 0., Crop::Head);
     }
 
     pub fn yarn(&mut self, spin: f32) {
+        self.cat.prims.clear();
         self.mesh.clear();
         self.params = Params {
             placement: [0., 0., 1., 5.],
-            ..Default::default()
         };
         let root = Joint::new(
             Vec3::ZERO,
@@ -72,10 +70,10 @@ impl Model {
     }
 
     pub fn heart(&mut self, age: f32) {
+        self.cat.prims.clear();
         self.mesh.clear();
         self.params = Params {
             placement: [0., 0., 1., 6.],
-            ..Default::default()
         };
         let root = Joint::new(
             vec3(0., 3., 0.),
@@ -93,10 +91,10 @@ impl Model {
     }
 
     pub fn dream(&mut self) {
+        self.cat.prims.clear();
         self.mesh.clear();
         self.params = Params {
             placement: [0., 0., 1., 5.],
-            ..Default::default()
         };
         for (x, y, s) in [(42., 45., 28.), (-38., -29., 20.)] {
             let root = Joint::new(vec3(x, y, 0.), Quat::from_rotation_z(0.06));

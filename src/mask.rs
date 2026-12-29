@@ -103,10 +103,7 @@ mod tests {
         let mut model = Model::default();
         for (i, size) in [90, 180, 225, 270, 360].into_iter().enumerate() {
             model.kitten(
-                &Rig {
-                    age: i as f32,
-                    ..Default::default()
-                },
+                &Rig::still(depet::behavior::Action::Watch, i as f32, -2.3),
                 i as f32 * 1.4,
             );
             let bgra = gpu.draw(&mut buffer, &model, size).unwrap();

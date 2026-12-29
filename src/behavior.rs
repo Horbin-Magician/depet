@@ -5,8 +5,8 @@ use crate::{
 };
 use rand::{Rng, SeedableRng, rngs::SmallRng};
 
-/// Forward travel during a complete stride, in logical pet units.
-pub const STRIDE: f32 = 64.;
+pub(crate) const WALK_SPEED: f32 = 91.;
+pub(crate) const RUN_SPEED: f32 = 255.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -37,7 +37,6 @@ pub struct Pet {
     pub action: Action,
     pub elapsed: f32,
     pub age: f32,
-    pub phase: f32,
     pub direction: f32,
     pub gaze: [f32; 2],
     pub ball: Option<Body>,
@@ -73,7 +72,6 @@ impl Pet {
             mode,
             elapsed: 0.,
             age: 0.,
-            phase: 0.,
             direction: 1.,
             gaze: [0.; 2],
             ball: None,
@@ -201,7 +199,7 @@ impl Pet {
         self.forced_sleep = false;
         self.energy = self.energy.max(0.6);
         if self.action == Action::Sleep {
-            self.start(Action::Wake, 0.6);
+            self.start(Action::Wake, 0.9);
         }
     }
 
@@ -224,10 +222,10 @@ impl Pet {
             if self.action != Action::Purr {
                 self.sound = Some(Sound::Purr);
             }
-            self.start(Action::Purr, 2.2);
+            self.start(Action::Purr, 2.);
         } else {
             self.sound = Some(Sound::Mew);
-            self.start(Action::Meow, 0.9);
+            self.start(Action::Meow, 1.1);
         }
     }
 
@@ -243,7 +241,7 @@ impl Pet {
     pub fn roll(&mut self) {
         if self.mode != Mode::Quiet && !matches!(self.action, Action::Held | Action::Air) {
             self.wake();
-            self.start(Action::Roll, 1.15);
+            self.start(Action::Roll, std::f32::consts::TAU / 5.);
         }
     }
 
@@ -287,7 +285,7 @@ impl Pet {
             _ => 35,
         };
         match roll {
-            0..10 => self.start(Action::Stretch, 1.4),
+            0..10 => self.start(Action::Stretch, 1.3),
             10..20 => self.start(Action::Watch, 2.7),
             _ if roll < 20 + walk && self.mode == Mode::Free => {
                 let mut x = self.body.x + self.rng.random_range(-385.0..385.);
@@ -334,7 +332,7 @@ impl Pet {
             ball.launch([speed * sign, self.rng.random_range(175.0..310.)], 3);
             self.ball = Some(ball);
             self.paw_delay = 1.3;
-            self.start(Action::Bat, 0.45);
+            self.start(Action::Bat, 0.42);
         } else if matches!(self.action, Action::Walk | Action::Run) {
             self.rest();
         }
@@ -395,7 +393,7 @@ impl Pet {
             self.walk_to(self.body.x + dx, false);
         }
         if self.action == Action::Wake && self.timer <= 0. {
-            self.start(Action::Stretch, 1.35);
+            self.rest();
         }
         if !matches!(self.action, Action::Sit | Action::Walk | Action::Run) {
             if self.timer > 0. {
@@ -438,16 +436,14 @@ impl Pet {
         }
         if matches!(self.action, Action::Walk | Action::Run) {
             let speed = if self.action == Action::Run {
-                255.
+                RUN_SPEED
             } else {
-                91.
+                WALK_SPEED
             };
             let delta = self.goal - self.body.x;
             let dist = delta.abs().min(speed * STEP);
             self.direction = delta.signum();
             self.body.x += dist * self.direction;
-            self.phase = (self.phase + dist * std::f32::consts::TAU / STRIDE)
-                .rem_euclid(std::f32::consts::TAU);
             if delta.abs() <= dist {
                 self.rest();
             }
@@ -466,7 +462,10 @@ impl Pet {
         let desired = if self.action == Action::Sleep {
             [0., 0.]
         } else if let Some([x, y]) = target {
-            [(x - self.body.x) / 150., (self.body.y + 76. - y) / 160.]
+            let dx = x - self.body.x;
+            let dy = self.body.y + 58. - y;
+            let near = (1. - (dx.hypot(dy) - 80.) / 125.).clamp(0., 1.);
+            [dx / 82. * near, dy / 75. * near]
         } else {
             [0., 0.]
         };
@@ -530,7 +529,8 @@ mod tests {
         assert_eq!(p.action, Action::Sleep);
         p.wake();
         run(&mut p, &s, 1.);
-        assert_eq!(p.action, Action::Stretch);
+        // Midnight's wake pose includes its stretch.
+        assert_eq!(p.action, Action::Sit);
     }
     #[test]
     fn follow_stops_and_respects_drag_pause() {

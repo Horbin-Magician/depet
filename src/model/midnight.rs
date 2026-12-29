@@ -1,0 +1,379 @@
+//! Project Cat Cursor's default Midnight character into the two constant
+//! buffers consumed by the supplied cat.hlsl. See SOURCE.md for provenance.
+use crate::{
+    pose::{Pose, cos, sin},
+    rig::{DEFAULT_SCALE, Rig},
+};
+use bytemuck::{Pod, Zeroable};
+use glam::{Vec2, Vec3, vec2, vec3};
+
+pub(super) const CAPACITY: usize = 100;
+const ORIGIN: Vec2 = vec2(120., 58.);
+const CAM_S: f32 = 0.42;
+const CAM_C: f32 = 0.9075;
+const HEAD_SCALE: f32 = 1.1;
+
+type Float4 = [f32; 4];
+#[derive(Default, Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub(super) struct Prim {
+    pub a: Float4,
+    pub b: Float4,
+    sh: Float4,
+    up: Float4,
+    info: Float4,
+}
+
+#[derive(Default, Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub(super) struct Uniforms {
+    pub view: Float4,
+    head_c: Float4,
+    head_f: Float4,
+    head_l: Float4,
+    head_u: Float4,
+    fur: Float4,
+    fur2: Float4,
+    eye: Float4,
+    pupil: Float4,
+    outline: Float4,
+    line: Float4,
+    inner: Float4,
+    accessory: Float4,
+    p1: Float4,
+    p2: Float4,
+    p3: Float4,
+}
+
+// The shader indexes these values directly. A change to either layout must
+// stay in sync with its C0 and C1 declarations.
+const _: () = {
+    assert!(size_of::<Prim>() == 5 * 16);
+    assert!(size_of::<Uniforms>() == 16 * 16);
+};
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum Part {
+    Body,
+    Neck,
+    Head,
+    ForeLeg,
+    ForeLow,
+    HindLeg,
+    HindLow,
+    Paw,
+    Ear,
+    Tail,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) enum Crop {
+    #[default]
+    Desktop,
+    Thumb,
+    Head,
+    Studio,
+    Card,
+}
+
+impl Crop {
+    fn origin(self) -> Vec2 {
+        match self {
+            // The 240 x 220 canvas fits inside DePet's square window. Only
+            // the transparent margins change. Its center is still (120,58).
+            Self::Desktop => vec2((240. - super::SIDE / DEFAULT_SCALE) / 2., -12.),
+            Self::Thumb => vec2(52., 38.),
+            Self::Head => vec2(81., 92.),
+            Self::Studio => vec2(26., 4.),
+            Self::Card => vec2(50., 30.),
+        }
+    }
+    fn scale(self, side: f32) -> f32 {
+        match self {
+            Self::Desktop => side / (super::SIDE / DEFAULT_SCALE),
+            Self::Thumb => side / 142. + 0.0001,
+            Self::Head => side / 78. + 0.0001,
+            Self::Studio => side / 188.,
+            Self::Card => side / 140.,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Frame {
+    pub prims: Vec<Prim>,
+    pub uniforms: Uniforms,
+    crop: Crop,
+}
+
+fn color(rgb: u32) -> Float4 {
+    let channel = |shift: u32| ((rgb >> shift) & 255) as f32 / 255.;
+    [channel(16), channel(8), channel(0), 1.]
+}
+
+struct Camera {
+    heading: (f32, f32),
+    roll_x: (f32, f32),
+    roll_y: (f32, f32),
+    rolling: bool,
+    squash: f32,
+    lift: f32,
+    origin: Vec2,
+}
+
+impl Camera {
+    fn new(p: &Pose, heading: f32, crop: Crop) -> Self {
+        Self {
+            heading: (cos(heading), sin(heading)),
+            roll_x: (cos(p.roll_x), sin(p.roll_x)),
+            roll_y: (cos(p.roll_y), sin(p.roll_y)),
+            rolling: p.roll_x.abs() > 0.01 || p.roll_y.abs() > 0.01,
+            squash: p.squash,
+            lift: p.lift,
+            origin: crop.origin(),
+        }
+    }
+    fn rotate(&self, v: Vec3) -> Vec3 {
+        if !self.rolling {
+            return v;
+        }
+        let (cy, sy) = self.roll_y;
+        let (cx, sx) = self.roll_x;
+        let a = vec3(v.x * cy + v.z * sy, v.y, -v.x * sy + v.z * cy);
+        vec3(a.x, a.y * cx - a.z * sx, a.y * sx + a.z * cx)
+    }
+    fn turn(&self, q: Vec3) -> Vec3 {
+        let (ch, sh) = self.heading;
+        vec3(q.x * ch - q.y * sh, q.x * sh + q.y * ch, q.z)
+    }
+    fn world(&self, q: Vec3) -> Vec3 {
+        let pivot = vec3(0., 0., 23.);
+        let mut q = self.rotate(q - pivot) + pivot;
+        q.x *= 1. - self.squash * 0.5;
+        q.y *= 1. - self.squash * 0.5;
+        q.z = q.z * (1. + self.squash) + self.lift;
+        self.turn(q)
+    }
+    fn view(w: Vec3) -> Vec3 {
+        vec3(w.x, w.y * CAM_S + w.z * CAM_C, -w.y * CAM_C + w.z * CAM_S)
+    }
+    fn direction(&self, d: Vec3) -> Vec3 {
+        Self::view(self.turn(self.rotate(d)))
+    }
+    fn project(&self, world: Vec3) -> Vec3 {
+        Self::view(world) + ORIGIN.extend(0.) - self.origin.extend(0.)
+    }
+    fn ground(&self, w: Vec3) -> Vec2 {
+        vec2(
+            w.x + w.z * 0.24 + ORIGIN.x,
+            (w.y - w.z * 0.02) * CAM_S + ORIGIN.y - 1.,
+        ) - self.origin
+    }
+}
+
+struct Builder<'a> {
+    camera: Camera,
+    prims: &'a mut Vec<Prim>,
+}
+
+impl Builder<'_> {
+    fn add(
+        &mut self,
+        a: (Vec3, f32),
+        b: (Vec3, f32),
+        part: Part,
+        blend: f32,
+        up: Vec3,
+        span: [f32; 3],
+    ) {
+        let camera = &self.camera;
+        let (wa, wb) = (camera.world(a.0), camera.world(b.0));
+        let (ga, gb) = (camera.ground(wa), camera.ground(wb));
+        self.prims.push(Prim {
+            a: camera.project(wa).extend(a.1).to_array(),
+            b: camera.project(wb).extend(b.1).to_array(),
+            sh: [ga.x, ga.y, gb.x, gb.y],
+            up: camera.direction(up).extend(blend).to_array(),
+            info: [part as u8 as f32, span[0], span[1], span[2]],
+        });
+    }
+    fn leg(&mut self, root: Vec3, paw: Vec3, front: bool) {
+        let knee = root + (paw - root) * 0.52 + vec3(if front { -2. } else { 4. }, 0., 0.);
+        let foot = paw + vec3(3.2, 0., 0.);
+        let (radius, upper, lower) = if front {
+            (8., Part::ForeLeg, Part::ForeLow)
+        } else {
+            (9.4, Part::HindLeg, Part::HindLow)
+        };
+        self.add(
+            (root, radius),
+            (knee, 6.7),
+            upper,
+            6.,
+            Vec3::Z,
+            [0., 0.5, 0.],
+        );
+        self.add((knee, 6.7), (paw, 6.), lower, 4., Vec3::Z, [0.5, 1., 0.]);
+        self.add((paw, 6.2), (foot, 6.), Part::Paw, 2., Vec3::Z, [0., 1., 0.]);
+    }
+    fn tail(&mut self, p: &Pose, time: f32) {
+        const N: usize = 18;
+        let segment = 60. * (1. - p.tuck * 0.55) / N as f32;
+        let mut point = p.hip + p.tail_base;
+        let mut elevation = p.tail_up;
+        let mut side = p.tail_side;
+        let radius = |t: f32| 5.2 - 2.2 * t + if t == 0. { 0.8 } else { 0. };
+        for i in 0..N {
+            let mut next = point
+                + vec3(
+                    -cos(elevation) * cos(side),
+                    cos(elevation) * sin(side),
+                    sin(elevation),
+                ) * segment;
+            if !self.camera.rolling {
+                next.z = next.z.max(4.5);
+            }
+            let t0 = i as f32 / N as f32;
+            let t1 = (i + 1) as f32 / N as f32;
+            self.add(
+                (point, radius(t0)),
+                (next, radius(t1)),
+                Part::Tail,
+                if i == 0 { 7. } else { 1.5 },
+                -Vec3::X,
+                [t0, t1, 0.],
+            );
+            point = next;
+            let w = i as f32 / (N - 1) as f32;
+            let share = 7. / N as f32 * (0.55 + 0.9 * w);
+            elevation += p.tail_curl * 1.16 * share;
+            side += (p.tail_side_curl + p.tail_wave * sin(time * 3.2 - w * 3.4)) * share;
+        }
+    }
+}
+
+impl Frame {
+    pub fn build(&mut self, rig: &Rig, orbit: f32, crop: Crop) {
+        let p = &rig.pose;
+        self.crop = crop;
+        self.prims.clear();
+        let mut b = Builder {
+            camera: Camera::new(p, rig.yaw() + orbit, crop),
+            prims: &mut self.prims,
+        };
+        let axis = (p.chest - p.hip).normalize();
+        let dorsal = vec3(-axis.z, 0., axis.x + 0.001).normalize();
+        let whole = [0., 1., 0.];
+        b.add(
+            (p.hip, p.hip_r),
+            (p.chest, p.chest_r),
+            Part::Body,
+            0.,
+            dorsal,
+            whole,
+        );
+
+        let (cy, sy) = (cos(p.head_yaw), sin(p.head_yaw));
+        let (cp, sp) = (cos(p.head_pitch), sin(p.head_pitch));
+        let (cr, sr) = (cos(p.head_roll), sin(p.head_roll));
+        let forward = vec3(cy * cp, sy * cp, sp);
+        let lat = vec3(-sy, cy, 0.);
+        let top = forward.cross(lat);
+        let left = lat * cr + top * sr;
+        let up = top * cr - lat * sr;
+        let h = |f: f32, l: f32, u: f32| p.head + (forward * f + left * l + up * u) * HEAD_SCALE;
+        let neck = p.chest + (p.head - p.chest) * 0.6;
+        b.add(
+            (p.chest, p.chest_r * 0.92),
+            (neck, 13. * HEAD_SCALE),
+            Part::Neck,
+            9.,
+            dorsal,
+            whole,
+        );
+        b.add(
+            (h(-1.5, 0., 2.), 18. * HEAD_SCALE),
+            (h(3., 0., -3.), 16. * HEAD_SCALE),
+            Part::Head,
+            8.,
+            up,
+            whole,
+        );
+        let back = p.ear_back;
+        for side in [1., -1.] {
+            let tall = (24. - 6. * back) * (1. - p.tuck * 0.55);
+            let mid = h(-2.5 - 4. * back, side * (11. + 2. * back), 9. + tall * 0.5);
+            let tip = h(-4. - 11. * back, side * (13. + 6. * back), 9. + tall);
+            b.add(
+                (h(-2., side * 9., 7.), 10.5),
+                (mid, 6.9),
+                Part::Ear,
+                6.,
+                forward,
+                [0., 0.5, side],
+            );
+            b.add(
+                (mid, 6.9),
+                (tip, 1.5 + p.tuck * 3.),
+                Part::Ear,
+                5.,
+                forward,
+                [0.5, 1., side],
+            );
+        }
+        b.leg(p.chest + vec3(0., 6., -3.), p.fl, true);
+        b.leg(p.chest + vec3(0., -6., -3.), p.fr, true);
+        b.leg(p.hip + vec3(-1., 7., -3.), p.hl, false);
+        b.leg(p.hip + vec3(-1., -7., -3.), p.hr, false);
+        b.tail(p, rig.age);
+
+        let camera = &b.camera;
+        let center = camera.project(camera.world(h(1.2, 0., 0.)));
+        let fur = color(0x050505);
+        // Midnight is solid, with no visible nose, accessories or spinner.
+        self.uniforms = Uniforms {
+            view: [0., 0., b.prims.len() as f32, rig.age],
+            head_c: center.extend(19. * HEAD_SCALE).to_array(),
+            head_f: camera.direction(forward).extend(0.).to_array(),
+            head_l: camera.direction(left).extend(0.).to_array(),
+            head_u: camera.direction(up).extend(0.).to_array(),
+            fur,
+            fur2: color(0x2a2a2a),
+            eye: color(if rig.golden { 0xe5b437 } else { 0x82ffe0 }),
+            pupil: color(0x050505),
+            outline: color(0xfafaf7),
+            inner: color(0x161616),
+            line: fur.map(|v| v + (1. - v) * 0.26),
+            accessory: color(0xd8392f),
+            p1: [0., 3.4, rig.eyes as u8 as f32, p.eye_open],
+            p2: [p.mouth, -1., 0., 1.],
+            p3: [0.17 * rig.shadow, 0.68, 0., 0.],
+        };
+    }
+
+    pub fn for_target(&self, side: u32) -> Uniforms {
+        let mut u = self.uniforms;
+        u.view[0] = self.crop.scale(side as f32);
+        u.view[1] = side as f32;
+        u
+    }
+
+    // Restrict the full-screen triangle to the projected volumes and the
+    // ground projection. Leave room for the rim, soft unions and sample taps.
+    pub fn bounds(&self, scale: f32, side: i32) -> [i32; 4] {
+        let mut low = Vec2::splat(f32::INFINITY);
+        let mut high = Vec2::splat(f32::NEG_INFINITY);
+        for q in &self.prims {
+            for (end, ground) in [(q.a, vec2(q.sh[0], q.sh[1])), (q.b, vec2(q.sh[2], q.sh[3]))] {
+                let p = vec2(end[0], end[1]);
+                let r = Vec2::splat(end[3] + 15.);
+                low = low.min(p - r).min(ground - r);
+                high = high.max(p + r).max(ground + r);
+            }
+        }
+        let low = (low * scale).floor().as_ivec2();
+        let high = (high * scale).ceil().as_ivec2();
+        [low.x - 2, side - high.y - 2, high.x + 2, side - low.y + 2].map(|x| x.clamp(0, side))
+    }
+}

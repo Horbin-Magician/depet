@@ -55,13 +55,7 @@ impl Pipeline {
                 1
             }
             Sprite::Portrait(angle) => {
-                model.kitten(
-                    &Rig {
-                        age: 0.6,
-                        ..Default::default()
-                    },
-                    angle,
-                );
+                model.thumbnail(angle);
                 2
             }
         };

@@ -1,108 +1,194 @@
-//! Compact animation rig. The pelvis drives the shoulders, neck, head and paws.
-//! Body channels ease independently; strides are tied to ground distance.
-use crate::behavior::{Action, Pet};
+//! Match desktop intents to Cat Cursor's Midnight animator. Motion is kept
+//! separate from the inspection camera so an orbit never twists the neck.
+use crate::{
+    behavior::{Action, Pet, RUN_SPEED, WALK_SPEED},
+    pose::{Eyes, Motion, Pose, cos, smooth, wrap},
+};
+use rand::Rng;
 use std::f32::consts::{PI, TAU};
+
+pub const DEFAULT_HEADING: f32 = -2.3;
+/// Cat Cursor's initial 72% character size, independent of Windows DPI.
+pub const DEFAULT_SCALE: f32 = 0.72;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Rig {
-    pub age: f32,
-    pub phase: f32,
-    pub side: f32,
-    pub head: [f32; 2],
-    pub eyes: [f32; 2],
-    pub nap: f32,
-    pub stretch: f32,
-    pub held: f32,
-    pub air: f32,
-    pub squat: f32,
-    pub walking: f32,
-    pub running: f32,
-    pub pitch: f32,
-    pub happy: f32,
-    pub mew: f32,
-    pub roll: f32,
-    pub bat: f32,
-    pub golden: bool,
+    pub(crate) pose: Pose,
+    pub(crate) heading: f32,
+    pub(crate) eyes: Eyes,
+    pub(crate) age: f32,
+    pub(crate) golden: bool,
+    pub(crate) shadow: f32,
+    velocity: Pose,
+    action: Action,
+    phase: f32,
+    resting: f32,
+    speed: f32,
+    turn: f32,
+    blink: f32,
+    twitch: f32,
+    spin: f32,
 }
 
 impl Default for Rig {
     fn default() -> Self {
-        Self {
-            age: 0.,
-            phase: 0.,
-            side: -1.,
-            head: [0.; 2],
-            eyes: [0.; 2],
-            nap: 0.,
-            stretch: 0.,
-            held: 0.,
-            air: 0.,
-            squat: 0.,
-            walking: 0.,
-            running: 0.,
-            pitch: 0.,
-            happy: 0.,
-            mew: 0.,
-            roll: 0.,
-            bat: 0.,
-            golden: true,
-        }
+        Self::still(Action::Watch, 0., DEFAULT_HEADING)
     }
 }
 
 impl Rig {
-    pub fn update(&mut self, pet: &Pet, dt: f32) {
-        let a = pet.action;
-        let mix = |x: &mut f32, target: f32, speed: f32| {
-            *x += (target - *x) * (1. - (-dt * speed).exp());
-            if (target - *x).abs() < 0.001 {
-                *x = target;
-            }
+    /// Sample a single pose in the same way as Still.Image / Animator.seek.
+    pub fn still(action: Action, t: f32, heading: f32) -> Self {
+        let gait = match action {
+            Action::Walk => 1.6,
+            Action::Run => 2.6,
+            _ => 1.3,
         };
-        let active = |v: bool| if v { 1. } else { 0. };
-        let bell = |duration: f32| ((pet.elapsed / duration).min(1.) * PI).sin().max(0.);
-        self.age = pet.age;
-        self.phase = pet.phase;
-        self.eyes = pet.gaze;
-        let walking = matches!(a, Action::Walk | Action::Run);
-        let watch = if a == Action::Watch {
-            (pet.elapsed * 4.).sin()
-        } else {
-            0.
+        let motion = Motion {
+            action,
+            elapsed: t,
+            time: t,
+            phase: t * gait,
+            heading,
+            push: 0.,
+            turn: 0.,
+            blink: false,
+            twitch: false,
+            gaze: [0.; 2],
         };
-        mix(&mut self.head[0], (self.eyes[0] + watch).clamp(-1., 1.), 6.);
-        mix(&mut self.head[1], self.eyes[1], 6.);
-        mix(&mut self.walking, active(walking), 14.);
-        mix(&mut self.running, active(a == Action::Run), 14.);
-        mix(
-            &mut self.pitch,
-            (pet.body.vy / 700.).clamp(-1., 1.) * active(a == Action::Air),
-            10.,
-        );
-        if walking || a == Action::Bat {
-            mix(&mut self.side, pet.direction, 18.);
+        Self {
+            pose: motion.target(),
+            heading,
+            eyes: motion.eyes(),
+            age: t,
+            golden: true,
+            shadow: 1.,
+            velocity: Pose::default(),
+            action,
+            phase: motion.phase,
+            resting: 0.,
+            speed: 0.,
+            turn: 0.,
+            blink: 2.,
+            twitch: 3.,
+            spin: Self::spin(action, t),
         }
-        mix(&mut self.nap, active(a == Action::Sleep), 6.);
-        mix(&mut self.held, active(a == Action::Held), 38.);
-        mix(&mut self.air, active(a == Action::Air), 16.);
-        mix(
-            &mut self.stretch,
-            active(a == Action::Stretch) * bell(1.4),
-            16.,
-        );
-        mix(
-            &mut self.happy,
-            active(matches!(a, Action::Purr | Action::Meow)),
-            14.,
-        );
-        self.squat = active(a == Action::Land) * bell(0.23);
-        self.mew = active(a == Action::Meow) * bell(0.55);
-        self.roll = if a == Action::Roll {
-            let t = (pet.elapsed / 1.15).min(1.);
-            (t * t * (3. - 2. * t)) * TAU
+    }
+    pub(crate) fn yaw(&self) -> f32 {
+        self.heading + self.spin
+    }
+    fn spin(action: Action, t: f32) -> f32 {
+        if action == Action::Purr {
+            smooth(t / 2.) * 2. * PI
+        } else {
+            0.
+        }
+    }
+    pub fn probe(&mut self, dt: f32, golden: bool, held: bool) {
+        let action = if held { Action::Held } else { Action::Watch };
+        *self = Self::still(action, (self.age + dt).rem_euclid(3600.), DEFAULT_HEADING);
+        self.golden = golden;
+        self.shadow = 0.;
+    }
+
+    fn transition(&mut self, next: Action) {
+        use Action::*;
+        if next == self.action {
+            return;
+        }
+        self.velocity.squash += match (self.action, next) {
+            (Run, Watch | Walk) | (Roll, _) => -2.6,
+            (_, Run) => -1.6,
+            (_, Sit | Sleep) => -1.4,
+            (_, Meow | Purr) => 1.8,
+            (_, Stretch | Wake) => 1.,
+            _ => 0.,
+        };
+        self.action = next;
+    }
+
+    pub fn update(&mut self, pet: &Pet, dt: f32) {
+        use Action::*;
+        if dt <= 0. {
+            return;
+        }
+        self.age = pet.age;
+        // Stand first, then sit once the area has been quiet for six seconds.
+        self.resting = if matches!(pet.action, Sit | Watch) {
+            self.resting + dt
         } else {
             0.
         };
-        self.bat = active(a == Action::Bat) * bell(0.45);
+        let action = match pet.action {
+            Sit if self.resting < 6. => Watch,
+            other => other,
+        };
+        self.transition(action);
+        let t = pet.elapsed;
+        self.spin = Self::spin(action, t);
+        let target = match action {
+            Walk | Run | Bat => {
+                if pet.direction < 0. {
+                    -PI
+                } else {
+                    0.
+                }
+            }
+            Purr | Held | Roll => self.heading,
+            _ if self.resting < 0.35 && matches!(action, Watch | Sit) => self.heading,
+            _ if cos(self.heading) <= 0. => -2.35,
+            _ => -0.8,
+        };
+        let delta = wrap(target - self.heading);
+        // In a reversal, take the arc that keeps the face in view.
+        let delta = if delta.abs() > 2.2 && (self.heading + delta / 2.).sin() > 0.1 {
+            delta - TAU * delta.signum()
+        } else {
+            delta
+        };
+        let turn = (delta * (1. - (-18. * dt).exp())).clamp(-15. * dt, 15. * dt);
+        self.heading = wrap(self.heading + turn);
+        self.turn += (turn / dt - self.turn) * (1. - (-20. * dt).exp());
+
+        let unit = match action {
+            Walk => WALK_SPEED,
+            Run => RUN_SPEED,
+            _ => 0.,
+        } / DEFAULT_SCALE;
+        let push = (unit - self.speed) * (1. - (-9. * dt).exp());
+        self.speed += push;
+        let gait = match action {
+            Run => (unit / 120.).clamp(2., 3.4),
+            Air => 2.6,
+            _ => (unit / 55.).clamp(1.1, 2.6),
+        };
+        self.phase = (self.phase + gait * dt).fract();
+        self.blink -= dt;
+        self.twitch -= dt;
+        if self.blink < -0.16 {
+            self.blink = rand::rng().random_range(1.8..4.5);
+        }
+        if self.twitch < -0.25 {
+            self.twitch = rand::rng().random_range(2.5..6.);
+        }
+        let motion = Motion {
+            action,
+            elapsed: t,
+            time: self.age,
+            phase: self.phase,
+            heading: self.heading,
+            push: (push / dt / 2200.).clamp(-1., 1.),
+            turn: self.turn,
+            blink: self.blink < 0.,
+            twitch: self.twitch < 0.,
+            gaze: pet.gaze,
+        };
+        self.eyes = motion.eyes();
+        self.pose.advance(&mut self.velocity, motion, dt);
+        self.shadow = if action == Held {
+            0.
+        } else {
+            (1. - pet.body.y / 160.).clamp(0., 1.).powi(2)
+        };
     }
 }
