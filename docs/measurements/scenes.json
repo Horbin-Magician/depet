@@ -1,0 +1,281 @@
+{
+  "sha256": "9533ead147f4a3d31a1a5acc0d72de295deb64327ccf281fd8a3c1d0d2643252",
+  "startedUtc": "2026-12-29T04:22:51.7588583Z",
+  "completedUtc": "2026-12-29T04:52:56.8655436Z",
+  "warmupSeconds": 60,
+  "sampleSeconds": 300,
+  "intervalSeconds": 5,
+  "logicalProcessors": 16,
+  "scenes": [
+    {
+      "scene": "idle",
+      "dpi": 192,
+      "elapsed": 299.99,
+      "cpuPercent": 0.2774,
+      "privateMiB": {
+        "Minimum": 17.465,
+        "Average": 18.919999999999995,
+        "Maximum": 19.773
+      },
+      "gdi": {
+        "Minimum": 49.0,
+        "Maximum": 49.0
+      },
+      "user": {
+        "Minimum": 14.0,
+        "Maximum": 15.0
+      },
+      "handles": {
+        "Minimum": 1119.0,
+        "Maximum": 1125.0
+      },
+      "hiddenSamples": 0,
+      "first": {
+        "Elapsed": 60.018,
+        "CpuSeconds": 2.859375,
+        "PrivateWS": 18.855,
+        "WS": 51.031,
+        "PrivateBytes": 36.875,
+        "GDI": 49,
+        "USER": 15,
+        "Handles": 1125,
+        "Visible": true
+      },
+      "last": {
+        "Elapsed": 360.008,
+        "CpuSeconds": 16.171875,
+        "PrivateWS": 18.973,
+        "WS": 50.184,
+        "PrivateBytes": 35.629,
+        "GDI": 49,
+        "USER": 15,
+        "Handles": 1121,
+        "Visible": true
+      },
+      "render": {
+        "Frames": 4669,
+        "Fps": 15.57,
+        "P50Ms": 67.146,
+        "P95Ms": 84.416,
+        "P99Ms": 85.652,
+        "LongestMs": 104.565
+      }
+    },
+    {
+      "scene": "walk",
+      "dpi": 192,
+      "elapsed": 300.0,
+      "cpuPercent": 0.6097,
+      "privateMiB": {
+        "Minimum": 9.66,
+        "Average": 15.784590163934428,
+        "Maximum": 20.719
+      },
+      "gdi": {
+        "Minimum": 49.0,
+        "Maximum": 51.0
+      },
+      "user": {
+        "Minimum": 14.0,
+        "Maximum": 15.0
+      },
+      "handles": {
+        "Minimum": 1119.0,
+        "Maximum": 1123.0
+      },
+      "hiddenSamples": 0,
+      "first": {
+        "Elapsed": 60.002,
+        "CpuSeconds": 5.703125,
+        "PrivateWS": 19.777,
+        "WS": 51.91,
+        "PrivateBytes": 38.082,
+        "GDI": 49,
+        "USER": 15,
+        "Handles": 1123,
+        "Visible": true
+      },
+      "last": {
+        "Elapsed": 360.004,
+        "CpuSeconds": 34.96875,
+        "PrivateWS": 12.32,
+        "WS": 46.121,
+        "PrivateBytes": 39.078,
+        "GDI": 49,
+        "USER": 15,
+        "Handles": 1121,
+        "Visible": true
+      },
+      "render": {
+        "Frames": 8999,
+        "Fps": 30.0,
+        "P50Ms": 33.329,
+        "P95Ms": 49.814,
+        "P99Ms": 51.365,
+        "LongestMs": 60.014
+      }
+    },
+    {
+      "scene": "motion",
+      "dpi": 192,
+      "elapsed": 300.0,
+      "cpuPercent": 1.0221,
+      "privateMiB": {
+        "Minimum": 19.688,
+        "Average": 21.127606557377042,
+        "Maximum": 21.727
+      },
+      "gdi": {
+        "Minimum": 49.0,
+        "Maximum": 51.0
+      },
+      "user": {
+        "Minimum": 14.0,
+        "Maximum": 15.0
+      },
+      "handles": {
+        "Minimum": 1117.0,
+        "Maximum": 1125.0
+      },
+      "hiddenSamples": 0,
+      "first": {
+        "Elapsed": 60.012,
+        "CpuSeconds": 9.90625,
+        "PrivateWS": 21.449,
+        "WS": 53.578,
+        "PrivateBytes": 39.762,
+        "GDI": 49,
+        "USER": 15,
+        "Handles": 1123,
+        "Visible": true
+      },
+      "last": {
+        "Elapsed": 360.01,
+        "CpuSeconds": 58.96875,
+        "PrivateWS": 20.973,
+        "WS": 53.43,
+        "PrivateBytes": 39.285,
+        "GDI": 49,
+        "USER": 15,
+        "Handles": 1119,
+        "Visible": true
+      },
+      "render": {
+        "Frames": 17999,
+        "Fps": 60.0,
+        "P50Ms": 16.664,
+        "P95Ms": 18.313,
+        "P99Ms": 19.042,
+        "LongestMs": 20.716
+      }
+    },
+    {
+      "scene": "play",
+      "dpi": 192,
+      "elapsed": 300.01,
+      "cpuPercent": 1.1591,
+      "privateMiB": {
+        "Minimum": 19.77,
+        "Average": 21.314983606557373,
+        "Maximum": 22.156
+      },
+      "gdi": {
+        "Minimum": 49.0,
+        "Maximum": 51.0
+      },
+      "user": {
+        "Minimum": 15.0,
+        "Maximum": 16.0
+      },
+      "handles": {
+        "Minimum": 1132.0,
+        "Maximum": 1140.0
+      },
+      "hiddenSamples": 0,
+      "first": {
+        "Elapsed": 60.001,
+        "CpuSeconds": 11.171875,
+        "PrivateWS": 21.148,
+        "WS": 53.344,
+        "PrivateBytes": 40.223,
+        "GDI": 49,
+        "USER": 16,
+        "Handles": 1138,
+        "Visible": true
+      },
+      "last": {
+        "Elapsed": 360.013,
+        "CpuSeconds": 66.8125,
+        "PrivateWS": 21.504,
+        "WS": 54.02,
+        "PrivateBytes": 40.523,
+        "GDI": 49,
+        "USER": 16,
+        "Handles": 1134,
+        "Visible": true
+      },
+      "render": {
+        "Frames": 17995,
+        "Fps": 59.99,
+        "P50Ms": 16.665,
+        "P95Ms": 18.592,
+        "P99Ms": 19.516,
+        "LongestMs": 35.157
+      }
+    },
+    {
+      "scene": "sleep",
+      "dpi": 192,
+      "elapsed": 300.0,
+      "cpuPercent": 0.1572,
+      "privateMiB": {
+        "Minimum": 10.055,
+        "Average": 10.82340983606557,
+        "Maximum": 11.062
+      },
+      "gdi": {
+        "Minimum": 49.0,
+        "Maximum": 49.0
+      },
+      "user": {
+        "Minimum": 15.0,
+        "Maximum": 16.0
+      },
+      "handles": {
+        "Minimum": 1130.0,
+        "Maximum": 1136.0
+      },
+      "hiddenSamples": 0,
+      "first": {
+        "Elapsed": 60.016,
+        "CpuSeconds": 1.796875,
+        "PrivateWS": 10.852,
+        "WS": 43.656,
+        "PrivateBytes": 37.156,
+        "GDI": 49,
+        "USER": 16,
+        "Handles": 1136,
+        "Visible": true
+      },
+      "last": {
+        "Elapsed": 360.015,
+        "CpuSeconds": 9.34375,
+        "PrivateWS": 10.215,
+        "WS": 43.34,
+        "PrivateBytes": 36.484,
+        "GDI": 49,
+        "USER": 16,
+        "Handles": 1132,
+        "Visible": true
+      },
+      "render": {
+        "Frames": 1447,
+        "Fps": 4.83,
+        "P50Ms": 201.091,
+        "P95Ms": 217.735,
+        "P99Ms": 219.031,
+        "LongestMs": 233.588
+      }
+    }
+  ]
+}
