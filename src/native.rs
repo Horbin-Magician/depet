@@ -22,14 +22,17 @@ use windows_sys::Win32::{
     UI::{
         HiDpi::GetDpiForWindow,
         Input::KeyboardAndMouse::{
-            GetAsyncKeyState, GetCapture, GetDoubleClickTime, ReleaseCapture, SetCapture,
-            VK_LBUTTON, VK_RBUTTON,
+            GetAsyncKeyState, GetCapture, GetDoubleClickTime, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+            MOD_SHIFT, RegisterHotKey, ReleaseCapture, SetCapture, UnregisterHotKey, VK_LBUTTON,
+            VK_RBUTTON,
         },
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::*,
     },
 };
 
+const APPLY: u32 = WM_APP + 0x35;
+const HOTKEY: i32 = 0x2510;
 const DRAG_TIMER: usize = 0xd301;
 const MOVE: u32 = WM_APP + 0x32;
 const OVERLAY: u32 = WM_APP + 0x34;
@@ -48,6 +51,7 @@ pub enum Event {
     Stroke,
     Roll,
     Yarn,
+    Preferences,
     Sleep,
 }
 
@@ -58,6 +62,8 @@ pub struct Native {
     tray: Option<Tray>,
     overlay: Cell<Option<(bool, bool)>>,
     pub settings: Cell<Settings>,
+    hotkey: Cell<bool>,
+    pub issue: Cell<Option<&'static str>>,
     pub events: RefCell<Vec<Event>>,
     pending: Cell<Option<Placement>>,
     trail: RefCell<Trail>,
@@ -75,6 +81,8 @@ impl Native {
             tray: (!prop).then(|| Tray::new(hwnd)),
             overlay: Cell::default(),
             settings: Cell::new(settings),
+            hotkey: Cell::new(false),
+            issue: Cell::new(None),
             events: RefCell::default(),
             pending: Cell::default(),
             trail: RefCell::default(),
@@ -98,7 +106,7 @@ impl Native {
         }
         if !probe && !prop {
             state.update_menu(false, false);
-            state.set_pass(state.settings.get().mode == Mode::Quiet);
+            state.configure(state.settings.get());
         }
         state
     }
@@ -197,27 +205,76 @@ impl Native {
         }
     }
 
-    fn set_pass(&self, enabled: bool) {
-        // Only add the layered flag for full pass-through. Restore the GPUI
-        // composition style even if alpha initialization fails.
-        unsafe {
-            let original = GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32;
-            let interactive = original & !(WS_EX_LAYERED | WS_EX_TRANSPARENT);
-            let style = if enabled {
-                interactive | WS_EX_LAYERED | WS_EX_TRANSPARENT
-            } else {
-                interactive
-            };
-            if original == style {
-                return;
-            }
-            SetWindowLongW(self.hwnd, GWL_EXSTYLE, style as i32);
-            if enabled && SetLayeredWindowAttributes(self.hwnd, 0, 255, LWA_ALPHA) == 0 {
-                SetWindowLongW(self.hwnd, GWL_EXSTYLE, interactive as i32);
-            }
+    pub fn sync_overlay_style(&self, settings: Settings) {
+        let mut current = self.settings.get();
+        if current.topmost != settings.topmost || current.opacity != settings.opacity {
+            current.topmost = settings.topmost;
+            current.opacity = settings.opacity;
+            self.configure(current);
         }
     }
 
+    pub fn configure(&self, mut settings: Settings) {
+        settings = settings.checked();
+        self.issue.set(None);
+        if settings.mode == Mode::Quiet && self.tray.as_ref().is_some_and(|tray| !tray.ready()) {
+            settings.restore();
+            self.issue.set(Some("托盘未就绪，暂时无法开启勿扰"));
+        }
+        if self.hotkey.get() != settings.shortcut {
+            unsafe {
+                if settings.shortcut {
+                    if RegisterHotKey(
+                        self.hwnd,
+                        HOTKEY,
+                        MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
+                        68,
+                    ) == 0
+                    {
+                        settings.shortcut = false;
+                        self.issue.set(Some("召回快捷键已被占用"));
+                    }
+                } else {
+                    UnregisterHotKey(self.hwnd, HOTKEY);
+                }
+            }
+            self.hotkey.set(settings.shortcut);
+        }
+        let old = self.settings.replace(settings);
+        let pass = settings.mode == Mode::Quiet || (old.mode == settings.mode && self.pass());
+        unsafe {
+            PostMessageW(self.hwnd, APPLY, pass as usize, 0);
+        }
+    }
+
+    fn set_pass(&self, enabled: bool) {
+        let opacity = self.settings.get().opacity;
+        unsafe {
+            let original = GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32;
+            let interactive = original & !(WS_EX_LAYERED | WS_EX_TRANSPARENT);
+            let mut style = interactive;
+            if enabled || opacity < 100 {
+                style |= WS_EX_LAYERED;
+            }
+            if enabled {
+                style |= WS_EX_TRANSPARENT;
+            }
+            if original != style {
+                SetWindowLongW(self.hwnd, GWL_EXSTYLE, style as i32);
+            }
+            if style & WS_EX_LAYERED != 0
+                && SetLayeredWindowAttributes(
+                    self.hwnd,
+                    0,
+                    (opacity as u16 * 255 / 100) as u8,
+                    LWA_ALPHA,
+                ) == 0
+            {
+                SetWindowLongW(self.hwnd, GWL_EXSTYLE, interactive as i32);
+                self.issue.set(Some("当前显示环境不支持透明合成"));
+            }
+        }
+    }
     pub fn center(&self, anchor: POINT) {
         let mut rect = RECT::default();
         unsafe {
@@ -252,6 +309,7 @@ impl Native {
                     self.settings.set(settings);
                 }
                 Action::Yarn => self.emit(Event::Yarn),
+                Action::Preferences => self.emit(Event::Preferences),
                 Action::Stroke => self.emit(Event::Stroke),
                 Action::Sleep => self.emit(Event::Sleep),
                 Action::Roll => self.emit(Event::Roll),
@@ -451,6 +509,29 @@ impl Native {
                     ShowWindow(self.hwnd, if wp == 0 { SW_HIDE } else { SW_SHOWNOACTIVATE });
                 }
             }
+            APPLY => {
+                if wp != 0 {
+                    self.cancel();
+                }
+                self.set_pass(wp != 0);
+                let z = if self.settings.get().topmost {
+                    HWND_TOPMOST
+                } else {
+                    HWND_NOTOPMOST
+                };
+                unsafe {
+                    SetWindowPos(
+                        self.hwnd,
+                        z,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+            }
+            WM_HOTKEY if wp == HOTKEY as usize => self.act(Action::Recall),
             SUMMON => self.act(Action::Recall),
             MOVE => {
                 if let Some(p) = self.pending.take() {
@@ -508,6 +589,11 @@ impl Native {
                     }
                 } else if msg == windows_sys::Win32::UI::Controls::WM_MOUSELEAVE {
                     self.rubbing.set(None);
+                }
+                if msg == WM_DESTROY && self.hotkey.replace(false) {
+                    unsafe {
+                        UnregisterHotKey(self.hwnd, HOTKEY);
+                    }
                 }
                 if msg == WM_DESTROY
                     && let Some(tray) = &self.tray

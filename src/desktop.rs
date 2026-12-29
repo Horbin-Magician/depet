@@ -15,6 +15,30 @@ pub struct Desktop {
     mask: Option<Mask>,
 }
 
+fn handle(window: &gpui::Window) -> HWND {
+    let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window).unwrap().as_raw()
+    else {
+        panic!("Windows required")
+    };
+    handle.hwnd.get() as HWND
+}
+
+// A hidden launch (e.g. a login launcher) can also hide the first normal
+// window. Only the explicitly requested preferences are allowed to activate.
+pub fn show_preferences(window: &gpui::Window) {
+    let hwnd = handle(window);
+    unsafe {
+        ShowWindowAsync(
+            hwnd,
+            if IsIconic(hwnd) != 0 {
+                SW_RESTORE
+            } else {
+                SW_SHOW
+            },
+        );
+    }
+}
+
 fn region(mask: &Mask) -> HRGN {
     let points: Vec<_> = mask.points.iter().map(|&[x, y]| POINT { x, y }).collect();
     // Counts partition the entire array, and both buffers live through the call.
@@ -36,12 +60,7 @@ impl Desktop {
         settings: depet::config::Settings,
         prop: bool,
     ) -> Self {
-        let RawWindowHandle::Win32(handle) =
-            HasWindowHandle::window_handle(window).unwrap().as_raw()
-        else {
-            panic!("Windows required")
-        };
-        let hwnd = handle.hwnd.get() as HWND;
+        let hwnd = handle(window);
         // The HWND is borrowed from this GPUI window on its owning UI thread.
         unsafe {
             let side = (SIDE * window.scale_factor()).round() as i32;
@@ -76,12 +95,12 @@ impl Desktop {
             clip,
             mask: None,
         };
-        desktop.sync_mask(&Frame::sample(0., true, false), window.scale_factor());
         if let Some(placement) = initial {
             desktop.native.place_now(placement);
         } else {
             desktop.native.center(POINT::default());
         }
+        desktop.prepare_frame(&Frame::sample(0., true, false), window);
         if prop {
             return desktop;
         }
@@ -100,7 +119,19 @@ impl Desktop {
         desktop
     }
 
-    pub fn sync_mask(&mut self, frame: &Frame, scale: f32) {
+    // GPUI's cached viewport can still have the CreateWindowEx default size
+    // when restoring a stationary pet. Drawing and clipping must agree with
+    // the actual client size even if there is no subsequent WM_MOVE.
+    pub fn prepare_frame(&mut self, frame: &Frame, window: &gpui::Window) -> f32 {
+        let scale = self.native.position().map_or_else(
+            || window.viewport_size().width.as_f32() * window.scale_factor() / SIDE,
+            |p| p.side as f32 / SIDE,
+        );
+        self.sync_mask(frame, scale);
+        scale / window.scale_factor()
+    }
+
+    fn sync_mask(&mut self, frame: &Frame, scale: f32) {
         if !self.clip {
             return;
         }

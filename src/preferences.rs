@@ -1,0 +1,448 @@
+//! GPUI preferences. All edits use the same settings as the tray commands.
+use crate::{geometry::Frame, native::Native, startup};
+use depet::config::{Mode, Settings};
+use gpui::{prelude::*, *};
+use std::rc::Rc;
+
+const BG: u32 = 0x191920;
+const PANEL: u32 = 0x24242e;
+const INSET: u32 = 0x31313e;
+const TEXT: u32 = 0xf9f6ed;
+const SUB: u32 = 0xb1b1c4;
+const GOLD: u32 = 0xffc458;
+
+#[derive(Clone, Copy)]
+enum Edit {
+    Page(usize),
+    Mode(Mode),
+    Zoom(i32),
+    Opacity(i32),
+    Activity(u8),
+    Nap(i32),
+    Volume(i32),
+    Top,
+    Audio,
+    Fullscreen,
+    Shortcut,
+    Startup,
+    Summon,
+    Close,
+}
+
+pub struct Preferences {
+    native: Rc<Native>,
+    page: usize,
+    startup: Option<bool>,
+    last: Settings,
+    message: Option<&'static str>,
+}
+
+impl Preferences {
+    pub fn new(native: Rc<Native>) -> Self {
+        let last = native.settings.get();
+        Self {
+            native,
+            page: 0,
+            startup: startup::enabled().ok(),
+            last,
+            message: None,
+        }
+    }
+
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let mut s = self.native.settings.get();
+        s.location = None;
+        if self.last != s || self.message != self.native.issue.get() {
+            self.last = s;
+            self.message = self.native.issue.get();
+            cx.notify();
+        }
+    }
+
+    fn edit(&mut self, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
+        let mut s = self.native.settings.get();
+        match edit {
+            Edit::Page(index) => {
+                self.page = index;
+                cx.notify();
+                return;
+            }
+            Edit::Close => {
+                window.remove_window();
+                return;
+            }
+            Edit::Summon => {
+                self.native.summon();
+                return;
+            }
+            Edit::Mode(mode) => s.select(mode),
+            Edit::Zoom(step) => s.zoom = (s.zoom as i32 + step).clamp(50, 300) as u16,
+            Edit::Opacity(step) => s.opacity = (s.opacity as i32 + step).clamp(30, 100) as u8,
+            Edit::Volume(step) => s.volume = (s.volume as i32 + step).clamp(0, 100) as u8,
+            Edit::Activity(n) => s.activity = n,
+            Edit::Nap(step) => s.sleep_minutes = (s.sleep_minutes as i32 + step).clamp(1, 30) as u8,
+            Edit::Top => s.topmost = !s.topmost,
+            Edit::Audio => s.audio = !s.audio,
+            Edit::Fullscreen => s.hide_fullscreen = !s.hide_fullscreen,
+            Edit::Shortcut => s.shortcut = !s.shortcut,
+            Edit::Startup => {
+                if let Some(old) = self.startup {
+                    if startup::set(!old).is_ok() {
+                        self.startup = Some(!old);
+                        self.native.issue.set(None);
+                    } else {
+                        self.native.issue.set(Some("无法更新登录启动项"));
+                    }
+                }
+                cx.notify();
+                return;
+            }
+        }
+        self.native.configure(s);
+        cx.notify();
+    }
+
+    fn button(
+        cx: &mut Context<Self>,
+        id: usize,
+        label: impl Into<SharedString>,
+        action: Edit,
+        on: bool,
+    ) -> Stateful<Div> {
+        div()
+            .id(("button", id))
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(32.))
+            .px(px(13.))
+            .rounded(px(9.))
+            .cursor_pointer()
+            .text_size(px(13.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .bg(rgb(if on { GOLD } else { INSET }))
+            .text_color(rgb(if on { BG } else { TEXT }))
+            .hover(move |d| d.bg(rgb(if on { 0xffd581 } else { 0x454555 })))
+            .child(label.into())
+            .on_click(cx.listener(move |this, _, w, cx| this.edit(action, w, cx)))
+    }
+
+    fn toggle(cx: &mut Context<Self>, id: usize, on: bool, action: Edit) -> AnyElement {
+        div()
+            .id(("toggle", id))
+            .cursor_pointer()
+            .rounded_full()
+            .w(px(43.))
+            .h(px(24.))
+            .flex()
+            .items_center()
+            .p(px(3.))
+            .when(on, |d| d.justify_end())
+            .bg(rgb(if on { GOLD } else { 0x525264 }))
+            .child(
+                div()
+                    .size(px(18.))
+                    .rounded_full()
+                    .bg(rgb(if on { BG } else { TEXT })),
+            )
+            .on_click(cx.listener(move |this, _, w, cx| this.edit(action, w, cx)))
+            .into_any_element()
+    }
+
+    fn stepper(
+        cx: &mut Context<Self>,
+        id: usize,
+        value: String,
+        minus: Edit,
+        plus: Edit,
+    ) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                Self::button(cx, id, "−", minus, false)
+                    .px_0()
+                    .w(px(32.))
+                    .text_size(px(19.)),
+            )
+            .child(
+                div()
+                    .w(px(68.))
+                    .text_center()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(value),
+            )
+            .child(
+                Self::button(cx, id + 1, "+", plus, false)
+                    .px_0()
+                    .w(px(32.))
+                    .text_size(px(18.)),
+            )
+            .into_any_element()
+    }
+
+    fn row(title: &'static str, hint: &'static str, control: AnyElement) -> Div {
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .min_h(px(63.))
+            .gap(px(8.))
+            .px(px(18.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(div().text_size(px(12.)).text_color(rgb(SUB)).child(hint)),
+            )
+            .child(control)
+    }
+
+    fn group(rows: Vec<Div>) -> Div {
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .bg(rgb(PANEL))
+            .rounded(px(16.))
+            .py(px(3.));
+        for (i, row) in rows.into_iter().enumerate() {
+            if i > 0 {
+                panel = panel.child(div().mx(px(18.)).h(px(1.)).bg(rgb(INSET)));
+            }
+            panel = panel.child(row);
+        }
+        panel
+    }
+
+    fn appearance(s: Settings, cx: &mut Context<Self>) -> Div {
+        Self::group(vec![
+            Self::row(
+                "桌宠大小",
+                "按屏幕工作区自动限制上限",
+                Self::stepper(
+                    cx,
+                    20,
+                    format!("{}%", s.zoom),
+                    Edit::Zoom(-25),
+                    Edit::Zoom(25),
+                ),
+            ),
+            Self::row(
+                "不透明度",
+                "最低保留 30% 可见度",
+                Self::stepper(
+                    cx,
+                    22,
+                    format!("{}%", s.opacity),
+                    Edit::Opacity(-10),
+                    Edit::Opacity(10),
+                ),
+            ),
+            Self::row(
+                "始终置顶",
+                "让小猫显示在其他窗口上方",
+                Self::toggle(cx, 24, s.topmost, Edit::Top),
+            ),
+        ])
+    }
+
+    fn interaction(s: Settings, cx: &mut Context<Self>) -> Div {
+        let mut options = div().flex().gap(px(4.));
+        for (i, caption) in ["安静", "适中", "活泼"].into_iter().enumerate() {
+            let n = (i + 1) as u8;
+            options = options.child(
+                Self::button(cx, 30 + i, caption, Edit::Activity(n), s.activity == n).px(px(10.)),
+            );
+        }
+        Self::group(vec![
+            Self::row("活跃度", "调整自由散步的频率", options.into_any_element()),
+            Self::row(
+                "自动休息",
+                "自由与陪伴模式下的安静时长",
+                Self::stepper(
+                    cx,
+                    33,
+                    format!("{} 分钟", s.sleep_minutes),
+                    Edit::Nap(-1),
+                    Edit::Nap(1),
+                ),
+            ),
+            Self::row(
+                "互动音效",
+                "单击喵叫，来回抚摸会呼噜",
+                Self::toggle(cx, 35, s.audio, Edit::Audio),
+            ),
+            Self::row(
+                "音量",
+                "只调整 DePet 的声音",
+                Self::stepper(
+                    cx,
+                    36,
+                    format!("{}%", s.volume),
+                    Edit::Volume(-10),
+                    Edit::Volume(10),
+                ),
+            ),
+        ])
+    }
+
+    fn system(&self, s: Settings, cx: &mut Context<Self>) -> Div {
+        let startup = if let Some(on) = self.startup {
+            Self::toggle(cx, 41, on, Edit::Startup)
+        } else {
+            div()
+                .text_color(rgb(SUB))
+                .child("启动项不可用")
+                .into_any_element()
+        };
+        Self::group(vec![
+            Self::row(
+                "全屏时隐藏",
+                "退出全屏后自动回到桌面",
+                Self::toggle(cx, 40, s.hide_fullscreen, Edit::Fullscreen),
+            ),
+            Self::row("开机启动", "登录 Windows 后启动当前程序", startup),
+            Self::row(
+                "全局召回快捷键",
+                "Ctrl + Alt + Shift + D",
+                Self::toggle(cx, 42, s.shortcut, Edit::Shortcut),
+            ),
+        ])
+    }
+}
+
+impl Render for Preferences {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let s = self.native.settings.get();
+        let mut tabs = div()
+            .flex()
+            .gap(px(5.))
+            .bg(rgb(PANEL))
+            .rounded(px(12.))
+            .p(px(4.));
+        for (i, name) in ["外观", "互动", "系统"].into_iter().enumerate() {
+            tabs = tabs.child(
+                Self::button(cx, i, name, Edit::Page(i), false)
+                    .flex_1()
+                    .bg(rgb(if self.page == i { 0x414151 } else { PANEL }))
+                    .text_color(rgb(if self.page == i { TEXT } else { SUB })),
+            );
+        }
+        let mut modes = div().flex().gap(px(7.));
+        for (i, mode) in Mode::ALL.into_iter().enumerate() {
+            modes = modes.child(
+                Self::button(cx, 10 + i, mode.label(), Edit::Mode(mode), mode == s.mode).flex_1(),
+            );
+        }
+        let hint = match s.mode {
+            Mode::Free => "沿桌面底边自由散步，累了就趴下休息。",
+            Mode::Follow => "沿底边追随鼠标，拖动后暂停跟随 3 秒。",
+            Mode::Stay => "留在你放下的位置，安静陪伴。",
+            Mode::Quiet => "趴睡、静音并穿透鼠标。单击托盘猫脸即可恢复。",
+        };
+        let controls = match self.page {
+            1 => Self::interaction(s, cx),
+            2 => self.system(s, cx),
+            _ => Self::appearance(s, cx),
+        };
+        let issue = self.native.issue.get();
+        let mascot = canvas(
+            |_, _, _| (),
+            |bounds, _, window, _| {
+                let frame = Frame::sample(0.5, true, false);
+                for part in &frame.parts {
+                    super::paint(window, part, true, 0.42, bounds.origin);
+                }
+                for part in frame.parts.iter().chain(&frame.details) {
+                    super::paint(window, part, false, 0.42, bounds.origin);
+                }
+            },
+        )
+        .size(px(76.));
+        div()
+            .size_full()
+            .bg(rgb(BG))
+            .text_color(rgb(TEXT))
+            .text_size(px(14.))
+            .font_family("Microsoft YaHei UI")
+            .flex()
+            .flex_col()
+            .child(
+                div().id("content").flex_1().overflow_y_scroll().child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .px(px(23.))
+                        .pt(px(10.))
+                        .pb(px(12.))
+                        .gap(px(14.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .child(mascot)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .flex_1()
+                                        .child(
+                                            div()
+                                                .font_family("Segoe UI")
+                                                .text_size(px(26.))
+                                                .font_weight(FontWeight::BOLD)
+                                                .child("DePet"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .text_color(rgb(SUB))
+                                                .child("桌宠偏好设置"),
+                                        ),
+                                )
+                                .child(Self::button(cx, 50, "召回桌宠", Edit::Summon, false)),
+                        )
+                        .child(tabs)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(9.))
+                                .pt(px(4.))
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child("活动模式"),
+                                )
+                                .child(modes)
+                                .child(div().text_color(rgb(SUB)).text_size(px(12.)).child(hint)),
+                        )
+                        .child(controls),
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(24.))
+                    .h(px(59.))
+                    .flex_shrink_0()
+                    .border_t_1()
+                    .border_color(rgb(INSET))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(if issue.is_some() { 0xff9696 } else { SUB }))
+                            .child(issue.unwrap_or("更改即时生效，偏好保存在本机")),
+                    )
+                    .child(Self::button(cx, 51, "完成", Edit::Close, true).w(px(76.))),
+            )
+    }
+}

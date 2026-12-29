@@ -1,7 +1,7 @@
 //! A lazily allocated second GPUI surface. Only the yarn accepts input.
 use super::{
     desktop::Desktop,
-    geometry::{Frame, SIDE},
+    geometry::Frame,
     native::Event,
     screen::{Placement, Screen},
 };
@@ -97,6 +97,7 @@ impl Overlay {
         };
         self.sprite = sprite;
         p.y = p.y.max(screen.work[1]);
+        native.sync_overlay_style(settings);
         native.schedule(p);
         native.overlay(true, !interactive || pass);
         cx.notify();
@@ -110,9 +111,7 @@ impl Render for Overlay {
             Sprite::Heart => Frame::heart(),
             Sprite::Dream => Frame::dream(),
         };
-        let scale = window.viewport_size().width.as_f32() / SIDE;
-        self.desktop
-            .sync_mask(&frame, window.scale_factor() * scale);
+        let scale = self.desktop.prepare_frame(&frame, window);
         super::art(frame, scale)
     }
 }

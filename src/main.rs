@@ -6,10 +6,11 @@ mod drag;
 mod geometry;
 mod native;
 mod overlay;
-use overlay::Overlay;
+mod preferences;
 mod rig;
 mod screen;
 mod session;
+mod startup;
 mod tray;
 
 use depet::{
@@ -20,6 +21,8 @@ use desktop::Desktop;
 use geometry::{Frame, RIM, SIDE, Shape};
 use gpui::{prelude::*, *};
 use native::Event;
+use overlay::Overlay;
+use preferences::Preferences;
 use screen::{FOOT, Screen, cursor};
 use std::{
     path::PathBuf,
@@ -29,11 +32,14 @@ use std::{
 struct Launch {
     probe: bool,
     raw: bool,
+    preferences: bool,
     dir: PathBuf,
 }
 
 struct Companion {
     voice: audio::Voice,
+    preferences: Option<WindowHandle<Preferences>>,
+    opening_prefs: bool,
     overlay: Option<Entity<Overlay>>,
     opening_overlay: bool,
     session: Option<session::Session>,
@@ -73,6 +79,9 @@ impl Companion {
         }
         let initial = (!launch.probe).then(|| screen.place(state.body));
         let desktop = Desktop::new(window, !launch.raw, initial, settings, false);
+        if launch.preferences {
+            desktop.native.emit(Event::Preferences);
+        }
         cx.spawn(async move |this, cx| {
             let mut delay = 16;
             loop {
@@ -90,6 +99,8 @@ impl Companion {
         Self {
             session,
             voice: audio::Voice::default(),
+            preferences: None,
+            opening_prefs: false,
             overlay: None,
             opening_overlay: false,
             rig: rig::Rig::default(),
@@ -126,6 +137,11 @@ impl Companion {
             cx.notify();
             return 33;
         }
+        if let Some(h) = self.preferences
+            && h.update(cx, |view, _, cx| view.refresh(cx)).is_err()
+        {
+            self.preferences = None;
+        }
         let mut settings = native.settings.get();
         let cursor = cursor();
         if now >= self.check_screen && !native.pressed() {
@@ -142,6 +158,36 @@ impl Companion {
         let mut dropped = false;
         for event in events {
             match event {
+                Event::Preferences => {
+                    if let Some(h) = self.preferences {
+                        let _ = h.update(cx, |_, w, _| desktop::show_preferences(w));
+                    } else if !self.opening_prefs {
+                        self.opening_prefs = true;
+                        let owner = native.clone();
+                        let bounds = Bounds::centered(None, size(px(496.), px(620.)), cx);
+                        let options = WindowOptions {
+                            window_bounds: Some(WindowBounds::Windowed(bounds)),
+                            titlebar: Some(TitlebarOptions {
+                                title: Some("DePet · 偏好设置".into()),
+                                ..Default::default()
+                            }),
+                            is_resizable: false,
+                            ..Default::default()
+                        };
+                        let task = cx.open_window(options, move |w, cx| {
+                            desktop::show_preferences(w);
+                            cx.new(|_| Preferences::new(owner))
+                        });
+                        cx.spawn(async move |this, cx| {
+                            let handle = task.await.ok();
+                            let _ = this.update(cx, |view, _| {
+                                view.preferences = handle;
+                                view.opening_prefs = false;
+                            });
+                        })
+                        .detach();
+                    }
+                }
                 Event::Yarn => self.state.toggle_ball(),
                 Event::Tap => self.state.touch(false),
                 Event::Stroke => self.state.touch(true),
@@ -192,6 +238,7 @@ impl Companion {
             if let Some(layer) = &self.overlay {
                 layer.read(cx).hide();
             }
+            self.save_if_due(now);
             return 200;
         }
         let local = cursor
@@ -205,7 +252,9 @@ impl Companion {
             self.state
                 .tick(if dropped { 0. } else { dt }, &settings, local);
         }
-        self.voice.update(self.state.sound.take(), settings);
+        if !self.voice.update(self.state.sound.take(), settings) {
+            native.issue.set(Some("音效播放失败，请检查音频设备"));
+        }
         self.rig.update(&self.state, dt.min(0.16));
         native.update_menu(
             self.state.action == Action::Sleep,
@@ -217,7 +266,8 @@ impl Companion {
             });
         } else if !self.opening_overlay
             && (self.state.ball.is_some()
-                || matches!(self.state.action, Action::Purr | Action::Sleep))
+                || self.state.action == Action::Purr
+                || (self.state.action == Action::Sleep && settings.mode != config::Mode::Quiet))
         {
             self.opening_overlay = true;
             let at = self.screen.place(self.state.body);
@@ -242,15 +292,7 @@ impl Companion {
             settings.location = Some(self.screen.location(self.state.body.x));
             native.settings.set(settings);
         }
-        if now >= self.next_save
-            && !matches!(
-                self.state.action,
-                Action::Held | Action::Air | Action::Walk | Action::Run
-            )
-        {
-            self.save();
-            self.next_save = now + Duration::from_secs(2);
-        }
+        self.save_if_due(now);
         cx.notify();
         if self.state.ball.is_some() {
             return 15;
@@ -263,9 +305,21 @@ impl Companion {
         }
     }
 
+    fn save_if_due(&mut self, now: Instant) {
+        if now >= self.next_save {
+            self.save();
+            self.next_save = now + Duration::from_secs(2);
+        }
+    }
+
     fn save(&mut self) {
-        if let Some(store) = &mut self.store {
-            let _ = store.save(self.desktop.native.settings.get());
+        if let Some(store) = &mut self.store
+            && store.save(self.desktop.native.settings.get()).is_err()
+        {
+            self.desktop
+                .native
+                .issue
+                .set(Some("配置只读或无法写入，更改仅本次有效"));
         }
     }
 }
@@ -276,11 +330,11 @@ impl Drop for Companion {
     }
 }
 
-fn paint(window: &mut Window, shape: &Shape, border: bool, scale: f32) {
+fn paint(window: &mut Window, shape: &Shape, border: bool, scale: f32, origin: Point<Pixels>) {
     let points: Vec<_> = shape
         .points
         .iter()
-        .map(|&[x, y]| point(px(x * scale), px(y * scale)))
+        .map(|&[x, y]| origin + point(px(x * scale), px(y * scale)))
         .collect();
     let (mut builder, color) = if border {
         (PathBuilder::stroke(px(2. * RIM * scale)), 0xfff8e9)
@@ -296,21 +350,19 @@ fn paint(window: &mut Window, shape: &Shape, border: bool, scale: f32) {
 impl Render for Companion {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let frame = Frame::pose(&self.rig);
-        let scale = window.viewport_size().width.as_f32() / SIDE;
-        self.desktop
-            .sync_mask(&frame, window.scale_factor() * scale);
+        let scale = self.desktop.prepare_frame(&frame, window);
         art(frame, scale)
     }
 }
 fn art(frame: Frame, scale: f32) -> impl IntoElement {
     canvas(
         |_, _, _| (),
-        move |_, _, window, _| {
+        move |bounds, _, window, _| {
             for shape in &frame.parts {
-                paint(window, shape, true, scale);
+                paint(window, shape, true, scale, bounds.origin);
             }
             for shape in frame.parts.iter().chain(&frame.details) {
-                paint(window, shape, false, scale);
+                paint(window, shape, false, scale, bounds.origin);
             }
         },
     )
@@ -323,6 +375,7 @@ fn main() {
             .iter()
             .any(|s| s == "--probe" || s == "--clip" || s == "--raw"),
         raw: args.iter().any(|s| s == "--raw"),
+        preferences: args.iter().any(|s| s == "--settings"),
         dir: args
             .windows(2)
             .find(|v| v[0] == "--data-dir")
@@ -363,6 +416,7 @@ fn popup_options(cx: &mut App) -> WindowOptions {
         show: false,
         is_resizable: false,
         window_background: WindowBackgroundAppearance::Transparent,
+        inactive_frame_interval: None,
         ..Default::default()
     }
 }

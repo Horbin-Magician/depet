@@ -23,6 +23,7 @@ pub enum Action {
     Roll,
     Yarn,
     Audio,
+    Preferences,
     ToggleVisibility,
     TogglePass,
     Restore,
@@ -196,6 +197,7 @@ impl Tray {
                     14,
                     w!("互动音效(&S)"),
                 );
+                AppendMenuW(menu, MF_STRING, 15, w!("偏好设置…(&E)"));
                 AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
             }
             AppendMenuW(
@@ -250,6 +252,7 @@ impl Tray {
                 12 => Some(Action::Roll),
                 13 => Some(Action::Yarn),
                 14 => Some(Action::Audio),
+                15 => Some(Action::Preferences),
                 100..=103 => Some(Action::SetMode(Mode::ALL[(id - 100) as usize])),
                 _ => None,
             }

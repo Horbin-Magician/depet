@@ -42,6 +42,14 @@ public static class PetInput {
     }
     [DllImport("user32")] public static extern uint GetGuiResources(IntPtr process, uint flags);
     [DllImport("user32")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32")] static extern bool ClientToScreen(IntPtr hwnd, ref Point p);
+    [DllImport("user32")] static extern bool GetClientRect(IntPtr hwnd, out Rect r);
+    public static Rect Client(IntPtr hwnd) {
+        Point tl = new Point();
+        Rect r;
+        if (!ClientToScreen(hwnd, ref tl) || !GetClientRect(hwnd, out r)) throw new Exception("No client");
+        return new Rect {Left=tl.X, Top=tl.Y, Right=tl.X+r.Right, Bottom=tl.Y+r.Bottom};
+    }
     [DllImport("user32")] public static extern int GetWindowLongW(IntPtr h, int index);
     [DllImport("user32")] public static extern uint RegisterWindowMessageW([MarshalAs(UnmanagedType.LPWStr)] string name);
     [DllImport("user32")] static extern bool GetMenuBarInfo(IntPtr h, int objId, int item, ref MenuInfo info);
