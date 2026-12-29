@@ -54,6 +54,13 @@ fn main() {
     // Match the original Windows shader entry points, profiles and compiler flags.
     compile_shader(&out, cat, "cat.vs", s!("vs"), s!("vs_4_0"));
     compile_shader(&out, cat, "cat.ps", s!("fs"), s!("ps_4_0"));
+    // The solid coat has no sharp markings. On software devices we can
+    // keep the analytic edge coverage without four extra samples at edges.
+    let mut cpu = cat.to_vec();
+    cpu.extend_from_slice(
+        b"\nfloat4 cpu_fs(float4 at : SV_Position) : SV_Target { return shade(at.xy); }\n",
+    );
+    compile_shader(&out, &cpu, "cat-cpu.ps", s!("cpu_fs"), s!("ps_4_0"));
     compile_shader(&out, props, "props.vs", s!("projection"), s!("vs_5_0"));
     compile_shader(&out, props, "props.ps", s!("shade"), s!("ps_5_0"));
     // Generated from the same 3D head as the desktop pet by examples/studio.rs.

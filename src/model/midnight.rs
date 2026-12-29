@@ -25,6 +25,22 @@ pub(super) struct Prim {
     info: Float4,
 }
 
+impl Prim {
+    /// Conservative overlap in the shader's unscaled coordinates. Keep
+    /// room for the blended seams, the outline and the soft ground shadow.
+    pub(super) fn overlaps(&self, [l, b, r, t]: [f32; 4]) -> bool {
+        let radius = self.a[3].max(self.b[3]);
+        let body = radius + 24.;
+        let shadow = radius * 0.85 + 32.;
+        let overlap = |x: f32, y: f32, x1: f32, y1: f32, dx: f32, dy: f32| {
+            x.min(x1) <= r + dx && x.max(x1) >= l - dx && y.min(y1) <= t + dy && y.max(y1) >= b - dy
+        };
+        let [x, y, x1, y1] = self.sh;
+        overlap(self.a[0], self.a[1], self.b[0], self.b[1], body, body)
+            || overlap(x, y, x1, y1, shadow, shadow / 2.1)
+    }
+}
+
 #[derive(Default, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub(super) struct Uniforms {
@@ -105,6 +121,7 @@ impl Crop {
 /// effects use the same camera as the bones, including inspection orbits.
 #[derive(Clone, Copy)]
 pub struct Reaction {
+    pub notice: Option<crate::timer::Notice>,
     pub action: Action,
     pub t: f32,
     pub heading: f32,
@@ -121,6 +138,7 @@ pub(super) struct Frame {
     pub prims: Vec<Prim>,
     pub uniforms: Uniforms,
     crop: Crop,
+    peek: f32,
 }
 
 fn color(rgb: u32) -> Float4 {
@@ -270,6 +288,71 @@ impl Builder<'_> {
 }
 
 impl Frame {
+    // Match the tapered capsules in cat.hlsl. Use the surface closest
+    // to the camera, falling back to the nearest segment on the rim.
+    pub(super) fn pick(&self, [x, y]: [f32; 2]) -> crate::interaction::Zone {
+        use crate::interaction::Zone;
+        let point = vec2(x, 1. - y) / self.crop.scale(1.);
+        let mut depth = f32::NEG_INFINITY;
+        let mut nearest = f32::INFINITY;
+        let mut zone = Zone::Head;
+        for q in &self.prims {
+            let [ax, ay, az, ra] = q.a;
+            let [bx, by, bz, rb] = q.b;
+            let dir = vec2(bx - ax, by - ay);
+            let local = point - vec2(ax, ay);
+            let len2 = dir.length_squared();
+            let dr = rb - ra;
+            let tangent = len2 - dr * dr;
+            let distance = if tangent <= 0.0001 {
+                (local.length() - ra).min((local - dir).length() - rb)
+            } else {
+                let along = local.dot(dir) + dr * local.perp_dot(dir).abs() / tangent.sqrt();
+                let t = (along / len2).clamp(0., 1.);
+                (local - dir * t).length() - (ra + dr * t)
+            };
+            let t = (local.dot(dir) / len2.max(0.001)).clamp(0., 1.);
+            let off = local - dir * t;
+            let r = ra + dr * t;
+            let normal = off.extend((r * r - off.length_squared()).max(0.).sqrt());
+            let z = az + (bz - az) * t + normal.z;
+            if distance < 0. {
+                if z <= depth {
+                    continue;
+                }
+                depth = z;
+            } else if depth.is_finite() || distance >= nearest {
+                continue;
+            }
+            nearest = distance;
+            let up = Vec3::from_slice(&q.up);
+            zone = match q.info[0] as u8 {
+                i if i == Part::Head as u8 => {
+                    let u = &self.uniforms;
+                    let h = (point - Vec2::from_slice(&u.head_c)) / u.head_c[3];
+                    let v = h.extend((1. - h.length_squared()).max(0.).sqrt());
+                    let top = v.dot(Vec3::from_slice(&u.head_u));
+                    let front = v.dot(Vec3::from_slice(&u.head_f));
+                    let side = v.dot(Vec3::from_slice(&u.head_l)).abs();
+                    if front > 0.25 && top < -0.42 {
+                        Zone::Chin
+                    } else if front > 0.7 && side < 0.28 && (-0.42..0.10).contains(&top) {
+                        Zone::Nose
+                    } else {
+                        Zone::Head
+                    }
+                }
+                i if i == Part::Ear as u8 => Zone::Ear,
+                i if i == Part::Tail as u8 => Zone::Tail,
+                i if i == Part::Neck as u8 && normal.dot(up) < 0. => Zone::Chin,
+                i if i == Part::Body as u8 && normal.dot(up) < -0.08 * r => Zone::Belly,
+                4 | 6 | 7 => Zone::Paw,
+                _ => Zone::Back,
+            };
+        }
+        zone
+    }
+
     pub fn build(&mut self, rig: &Rig, orbit: f32, crop: Crop) {
         let p = &rig.pose;
         self.crop = crop;
@@ -278,6 +361,12 @@ impl Frame {
             camera: Camera::new(p, rig.yaw() + orbit, crop),
             prims: &mut self.prims,
         };
+        self.peek = if matches!(crop, Crop::Desktop) {
+            rig.peek
+        } else {
+            0.
+        };
+        b.camera.origin.x += self.peek * (crate::physics::PET_MARGIN + 9.) / DEFAULT_SCALE;
         let axis = (p.chest - p.hip).normalize();
         let dorsal = vec3(-axis.z, 0., axis.x + 0.001).normalize();
         let whole = [0., 1., 0.];
@@ -348,14 +437,16 @@ impl Frame {
         let center = camera.project(camera.world(h(1.2, 0., 0.)));
         self.reaction = if !rig.quiet
             && matches!(crop, Crop::Desktop)
-            && matches!(
-                rig.action,
-                Action::Meow | Action::Purr | Action::Bat | Action::Sleep
-            ) {
+            && (rig.notice.is_some()
+                || matches!(
+                    rig.action,
+                    Action::Meow | Action::Purr | Action::Bat | Action::Sleep
+                )) {
             let flat = |pt| camera.project(camera.world(pt)).truncate() + camera.origin;
             let t = ((p.fr.x - p.fl.x) / 12. + 0.5).clamp(0., 1.);
             let paw = flat(p.fl + (p.fr - p.fl) * t + vec3(5., 0., -4.));
             Some(Reaction {
+                notice: rig.notice,
                 action: rig.action,
                 t: rig.elapsed,
                 heading: rig.yaw() + orbit,
@@ -417,6 +508,17 @@ impl Frame {
         }
         let low = (low * scale).floor().as_ivec2();
         let high = (high * scale).ceil().as_ivec2();
-        [low.x - 2, side - high.y - 2, high.x + 2, side - low.y + 2].map(|x| x.clamp(0, side))
+        let mut bounds =
+            [low.x - 2, side - high.y - 2, high.x + 2, side - low.y + 2].map(|x| x.clamp(0, side));
+        // Clip the partial silhouette at the work-area edge even on
+        // adjoining monitors. The same crop drives input and shadows.
+        let inset = ((super::SIDE * 0.5 - crate::physics::PET_MARGIN) * scale / DEFAULT_SCALE)
+            .ceil() as i32;
+        if self.peek > 0. {
+            bounds[0] = bounds[0].max(inset).min(bounds[2]);
+        } else if self.peek < 0. {
+            bounds[2] = bounds[2].min(side - inset).max(bounds[0]);
+        }
+        bounds
     }
 }

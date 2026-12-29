@@ -5,29 +5,30 @@ pub use gpu::{Renderer, SurfaceBuffer};
 pub use midnight::Reaction;
 mod mesh;
 use crate::rig::Rig;
-use bytemuck::{Pod, Zeroable};
-use glam::{Quat, Vec3, vec3};
-use mesh::{Joint, Mesh, Surface};
+use glam::Quat;
 
 pub const SIDE: f32 = 180.;
-pub const FOOT: f32 = 154.;
+// At the default desktop projection Midnight's standing paw outline ends
+// at y=138.5. The remaining space lets a draped paw hang over a window.
+pub const FOOT: f32 = 139.;
 use crate::behavior::Action;
 use midnight::{Crop, Frame};
-
-#[repr(C)]
-#[derive(Default, Clone, Copy, Pod, Zeroable)]
-struct Params {
-    placement: [f32; 4],
-}
 
 #[derive(Default)]
 pub struct Model {
     cat: Frame,
-    mesh: Mesh,
-    params: Params,
+    spin: Quat,
 }
 
 impl Model {
+    /// Classify a click in top-left-relative client fractions. The HWND
+    /// silhouette has already excluded shadows, holes and decorations.
+    pub fn touch_zone(rig: &Rig, orbit: f32, relative: [f32; 2]) -> crate::interaction::Zone {
+        let mut frame = Frame::default();
+        frame.build(rig, orbit, Crop::Desktop);
+        frame.pick(relative)
+    }
+
     pub fn kitten(&mut self, rig: &Rig, orbit: f32) {
         self.cat.build(rig, orbit, Crop::Desktop);
     }
@@ -63,14 +64,7 @@ impl Model {
 
     pub fn yarn(&mut self, spin: f32) {
         self.cat.prims.clear();
-        self.mesh.clear();
-        self.params = Params {
-            placement: [0., 0., 1., 5.],
-        };
-        let root = Joint::new(
-            Vec3::ZERO,
-            Quat::from_rotation_z(-spin) * Quat::from_rotation_y(0.4 * spin.sin()),
-        );
-        self.mesh.oval(root, vec3(82., 82., 82.), Surface::Yarn, 20);
+        self.cat.reaction = None;
+        self.spin = Quat::from_rotation_z(-spin) * Quat::from_rotation_y(0.4 * spin.sin());
     }
 }

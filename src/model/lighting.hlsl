@@ -1,34 +1,24 @@
-// Indexed 3D props only. The pet is drawn exclusively by cat.hlsl.
+// Both instances use the same unit sphere. Draw the outline behind the ball.
 cbuffer Scene : register(b0) {
-    float4 placement;
+    float4 spin;
 };
 
-struct Vertex {
-    float4 position : POSITION;
-    float4 normal : NORMAL;
-    float4 local : TEXCOORD0;
-};
 struct Pixel {
     float4 clip : SV_Position;
-    float3 position : TEXCOORD0;
-    float3 normal : TEXCOORD1;
-    float3 local : TEXCOORD2;
-    nointerpolation uint surface : TEXCOORD3;
+    float3 normal : TEXCOORD0;
+    float3 local : TEXCOORD1;
+    nointerpolation uint layer : TEXCOORD2;
 };
 
-Pixel projection(Vertex v, uint layer: SV_InstanceID) {
+Pixel projection(float3 local : POSITION, uint layer : SV_InstanceID) {
     Pixel p;
-    p.position = v.position.xyz;
-    p.normal = v.normal.xyz;
-    p.local = v.local.xyz;
-    p.surface = layer == 0 ? 0 : (uint)v.position.w;
-    float2 xy = p.position.xy * placement.z + placement.xy;
-    float z = 0.48 - p.position.z / 420.0;
-    if (layer == 0) {
-        xy += placement.w * p.normal.xy;
-        z = 0.99;
-    }
-    p.clip = float4(xy / 90., z, 1.);
+    float3 t = 2. * cross(spin.xyz, local);
+    p.normal = local + spin.w * t + cross(spin.xyz, t);
+    p.local = local;
+    p.layer = layer;
+    float radius = layer == 0 ? 87. : 82.;
+    float z = layer == 0 ? 0.99 : 0.48 - p.normal.z * 82. / 420.;
+    p.clip = float4(p.normal.xy * radius / 90., z, 1.);
     return p;
 }
 
@@ -51,7 +41,7 @@ float3 yarn(float3 u) {
 }
 
 float4 shade(Pixel p) : SV_Target {
-    if (p.surface==0) return float4(250./255.,250./255.,247./255.,1.);
+    if (p.layer==0) return float4(250./255.,250./255.,247./255.,1.);
     float3 n=normalize(p.normal);
     float key=dot(n,normalize(float3(-0.53,0.83,0.56)));
     float light=smoothstep(-0.61,0.96,key);

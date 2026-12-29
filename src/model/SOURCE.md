@@ -4,7 +4,7 @@
 
 | 原文件 | 在 DePet 中的用途 |
 | --- | --- |
-| [cat.hlsl](https://github.com/brocketdesign/cat-cursor/blob/320436985a25f86e9e4518ab54f4dce4d7f83117/windows/cat.hlsl) | 原文件直接编译。两组常量缓冲区与着色器布局对应 |
+| [cat.hlsl](https://github.com/brocketdesign/cat-cursor/blob/320436985a25f86e9e4518ab54f4dce4d7f83117/windows/cat.hlsl) | 原文件直接编译。两组常量缓冲区与着色器布局对应。构建时另编译调用原有 `shade` 的单次采样入口，供 WARP 节能使用 |
 | Style.cs、Rig.cs、Maths.cs | 默认角色颜色、体型、关节构造、头部坐标系与投影 |
 | Pose.cs、Follower.cs | 关节目标、弹簧、转向、动作节奏和表情，适配桌宠行为机 |
 | Renderer.cs、Still.cs、Studio.cs | 着色器入口、头像与缩略图的取景方式 |
