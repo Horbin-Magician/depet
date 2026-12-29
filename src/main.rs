@@ -4,12 +4,12 @@ mod audio;
 mod desktop;
 mod diagnostics;
 mod drag;
-mod geometry;
+mod graphics;
+mod mask;
 mod native;
 mod overlay;
 mod persist;
 mod preferences;
-use depet::rig;
 mod screen;
 mod session;
 mod startup;
@@ -20,10 +20,11 @@ use depet::{
     behavior::{Action, Pet},
     config::{self, Settings, Store},
 };
+use depet::{model::SIDE, rig};
 use desktop::Desktop;
 use diagnostics::Diagnostics;
-use geometry::{Frame, RIM, SIDE, Shape};
 use gpui::{prelude::*, *};
+use graphics::{Graphics, Sprite};
 use native::Event;
 use overlay::Overlay;
 use preferences::Preferences;
@@ -34,6 +35,7 @@ use std::{
 };
 
 struct Launch {
+    graphics: Graphics,
     probe: bool,
     raw: bool,
     preferences: bool,
@@ -118,6 +120,7 @@ impl Companion {
             settings,
             false,
             launch.diagnostics.is_some(),
+            launch.graphics,
         );
         if launch.preferences {
             desktop.native.emit(Event::Preferences);
@@ -250,6 +253,7 @@ impl Companion {
                     } else if !self.opening_prefs {
                         self.opening_prefs = true;
                         let owner = native.clone();
+                        let portrait = self.desktop.graphics.paint(Sprite::Portrait, 180).ok();
                         let available = cx.primary_display().map(|d| d.visible_bounds().size);
                         let width =
                             available.map_or(496., |a| (a.width.as_f32() - 16.).clamp(410., 496.));
@@ -267,7 +271,7 @@ impl Companion {
                         };
                         let task = cx.open_window(options, move |w, cx| {
                             desktop::show_preferences(w);
-                            cx.new(|cx| Preferences::new(owner, w, cx))
+                            cx.new(|cx| Preferences::new(owner, portrait, w, cx))
                         });
                         cx.spawn(async move |this, cx| {
                             let handle = task.await.ok();
@@ -372,8 +376,9 @@ impl Companion {
             let at = self.screen.place(self.state.body);
             let options = popup_options(cx);
             let passive = self.diagnostics.is_some();
+            let graphics = self.desktop.graphics.clone();
             let task = cx.open_window(options, move |window, cx| {
-                cx.new(|_| Overlay::new(window, at, passive))
+                cx.new(|_| Overlay::new(window, at, passive, graphics))
             });
             cx.spawn(async move |this, cx| {
                 let entity = task.await.ok().and_then(|h| h.entity(cx).ok());
@@ -441,46 +446,13 @@ impl Drop for Companion {
     }
 }
 
-fn paint(window: &mut Window, shape: &Shape, border: bool, scale: f32, origin: Point<Pixels>) {
-    let points: Vec<_> = shape
-        .points
-        .iter()
-        .map(|&[x, y]| origin + point(px(x * scale), px(y * scale)))
-        .collect();
-    let (mut builder, color) = if border {
-        (PathBuilder::stroke(px(2. * RIM * scale)), 0xfff8e9)
-    } else {
-        (PathBuilder::fill(), shape.color)
-    };
-    builder.add_polygon(&points, true);
-    if let Ok(path) = builder.build() {
-        window.paint_path(path, rgb(color));
-    }
-}
-
 impl Render for Companion {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         if let Some(test) = &mut self.diagnostics {
             test.rendered();
         }
-        let frame = Frame::pose(&self.rig);
-        let scale = self.desktop.prepare_frame(&frame, window);
-        art(frame, scale)
+        self.desktop.render(Sprite::Kitten(&self.rig, 0.), window)
     }
-}
-fn art(frame: Frame, scale: f32) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            for shape in &frame.parts {
-                paint(window, shape, true, scale, bounds.origin);
-            }
-            for shape in frame.parts.iter().chain(&frame.details) {
-                paint(window, shape, false, scale, bounds.origin);
-            }
-        },
-    )
-    .size_full()
 }
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -499,22 +471,43 @@ fn main() {
     } else {
         None
     };
-    let launch = Launch {
-        probe: args
-            .iter()
-            .any(|s| s == "--probe" || s == "--clip" || s == "--raw"),
-        raw: args.iter().any(|s| s == "--raw"),
-        preferences: args.iter().any(|s| s == "--settings"),
-        dir: dir.unwrap_or_else(config::directory),
-        diagnostics,
-    };
-    let session = if launch.probe {
+    let probe = args
+        .iter()
+        .any(|s| s == "--probe" || s == "--clip" || s == "--raw");
+    let preferences = args.iter().any(|s| s == "--settings");
+    let dir = dir.unwrap_or_else(config::directory);
+    let session = if probe {
         None
     } else {
-        let Some(instance) = session::Session::start(&launch.dir, launch.preferences) else {
+        let Some(instance) = session::Session::start(&dir, preferences) else {
             return;
         };
         Some(instance)
+    };
+    let Ok(graphics) = Graphics::new(args.iter().any(|s| s == "--software-3d")) else {
+        if diagnostics.is_none() && !probe {
+            use windows_sys::{
+                Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW},
+                w,
+            };
+            unsafe {
+                MessageBoxW(
+                    std::ptr::null_mut(),
+                    w!("无法启动 Direct3D 11 和 Windows 软件渲染器，请检查显示驱动。"),
+                    w!("DePet"),
+                    MB_ICONERROR,
+                );
+            }
+        }
+        return;
+    };
+    let launch = Launch {
+        probe,
+        raw: args.iter().any(|s| s == "--raw"),
+        preferences,
+        dir,
+        diagnostics,
+        graphics,
     };
     gpui_platform::application().run(move |cx: &mut App| {
         let options = popup_options(cx);

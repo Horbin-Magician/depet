@@ -1,10 +1,15 @@
-use crate::geometry::{Frame, Mask, SIDE};
 use crate::native::Native;
+use crate::{
+    graphics::{Graphics, Sprite},
+    mask::Mask,
+};
+use depet::{model::SIDE, rig::Rig};
+use gpui::{Bounds, Corners, IntoElement, RenderImage, Styled, Window, canvas, px, size};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 use windows_sys::Win32::{
     Foundation::{HWND, POINT},
-    Graphics::Gdi::{CreatePolyPolygonRgn, DeleteObject, HRGN, SetWindowRgn, WINDING},
+    Graphics::Gdi::{DeleteObject, SetWindowRgn},
     UI::WindowsAndMessaging::*,
 };
 
@@ -13,6 +18,8 @@ pub struct Desktop {
     pub native: Rc<Native>,
     clip: bool,
     mask: Option<Mask>,
+    pub graphics: Graphics,
+    image: Option<Arc<RenderImage>>,
 }
 
 fn handle(window: &gpui::Window) -> HWND {
@@ -39,19 +46,6 @@ pub fn show_preferences(window: &gpui::Window) {
     }
 }
 
-fn region(mask: &Mask) -> HRGN {
-    let points: Vec<_> = mask.points.iter().map(|&[x, y]| POINT { x, y }).collect();
-    // Counts partition the entire array, and both buffers live through the call.
-    unsafe {
-        CreatePolyPolygonRgn(
-            points.as_ptr(),
-            mask.counts.as_ptr(),
-            mask.counts.len() as i32,
-            WINDING,
-        )
-    }
-}
-
 impl Desktop {
     pub fn new(
         window: &gpui::Window,
@@ -60,6 +54,7 @@ impl Desktop {
         settings: depet::config::Settings,
         prop: bool,
         passive: bool,
+        graphics: Graphics,
     ) -> Self {
         let hwnd = handle(window);
         let z = if passive {
@@ -102,16 +97,19 @@ impl Desktop {
             hwnd,
             clip,
             mask: None,
+            graphics,
+            image: None,
         };
         if let Some(placement) = initial {
             desktop.native.place_now(placement);
         } else {
             desktop.native.center(POINT::default());
         }
-        desktop.prepare_frame(&Frame::sample(0., true, false), window);
         if prop {
             return desktop;
         }
+        let side = desktop.side(window);
+        desktop.update_image(Sprite::Kitten(&Rig::default(), 0.), side);
         // Register the recovery entry and establish the region before showing.
         unsafe {
             SetWindowPos(
@@ -127,67 +125,63 @@ impl Desktop {
         desktop
     }
 
-    // GPUI's cached viewport can still have the CreateWindowEx default size
-    // when restoring a stationary pet. Drawing and clipping must agree with
-    // the actual client size even if there is no subsequent WM_MOVE.
-    pub fn prepare_frame(&mut self, frame: &Frame, window: &gpui::Window) -> f32 {
-        let scale = self.native.position().map_or_else(
-            || window.viewport_size().width.as_f32() * window.scale_factor() / SIDE,
-            |p| p.side as f32 / SIDE,
-        );
-        self.sync_mask(frame, scale);
-        scale / window.scale_factor()
+    fn side(&self, window: &Window) -> u32 {
+        self.native.position().map_or_else(
+            || (window.viewport_size().width.as_f32() * window.scale_factor()).round() as u32,
+            |p| p.side.max(1) as u32,
+        )
     }
 
-    fn sync_mask(&mut self, frame: &Frame, scale: f32) {
-        if !self.clip {
+    fn update_image(&mut self, sprite: Sprite<'_>, side: u32) {
+        const ERROR: &str = "3D 绘制失败，正在尝试恢复";
+        let Ok(image) = self.graphics.paint(sprite, side) else {
+            self.native.issue.set(Some(ERROR));
             return;
+        };
+        if self.native.issue.get() == Some(ERROR) {
+            self.native.issue.set(None);
         }
-        let mask = Mask::new(frame, scale);
-        if self.mask.as_ref() == Some(&mask) {
-            return;
-        }
-        let next = region(&mask);
-        // The OS owns the region only on success. On failure keep the old mask.
-        unsafe {
-            if !next.is_null() && SetWindowRgn(self.hwnd, next, 0) != 0 {
-                self.mask = Some(mask);
-            } else {
-                eprintln!(
-                    "Cannot update window region: {}",
-                    std::io::Error::last_os_error()
-                );
-                if !next.is_null() {
-                    DeleteObject(next);
+        if self.clip {
+            let mask = Mask::from_bgra(image.as_bytes(0).unwrap(), side as usize);
+            if self.mask.as_ref() != Some(&mask) {
+                let next = mask.region();
+                // SetWindowRgn transfers ownership only on success. Keep the
+                // previous picture together with its old region on failure.
+                if next.is_null() {
+                    return;
                 }
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use windows_sys::Win32::Graphics::Gdi::PtInRegion;
-
-    #[test]
-    fn solid_center_and_tail_releases_old_pixels() {
-        for scale in [1., 1.25, 1.5, 2.] {
-            let mut tail = [false; 2];
-            for (index, seconds) in [0.78, 2.35].into_iter().enumerate() {
-                let hrgn = region(&Mask::new(&Frame::sample(seconds, true, false), scale));
-                assert!(!hrgn.is_null());
-                let hit = |x: f32, y: f32| unsafe {
-                    PtInRegion(hrgn, (x * scale) as i32, (y * scale) as i32) != 0
-                };
-                assert!(hit(90., 90.) && hit(82., 103.) && hit(67., 145.));
-                assert!(!hit(10., 10.) && !hit(82., 30.));
-                tail[index] = hit(163., 81.);
                 unsafe {
-                    DeleteObject(hrgn);
+                    if SetWindowRgn(self.hwnd, next, 0) == 0 {
+                        DeleteObject(next);
+                        return;
+                    }
                 }
+                self.mask = Some(mask);
             }
-            assert_eq!(tail, [true, false]);
         }
+        self.image = Some(image);
+    }
+
+    pub fn render(&mut self, sprite: Sprite<'_>, window: &mut Window) -> impl IntoElement + use<> {
+        let side = self.side(window);
+        let previous = self.image.clone();
+        self.update_image(sprite, side);
+        if let Some(old) = previous
+            && self.image.as_ref().is_none_or(|img| img.id != old.id)
+        {
+            let _ = window.drop_image(old);
+        }
+        let image = self.image.clone();
+        let length = px(side as f32 / window.scale_factor());
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                if let Some(image) = image {
+                    let bounds = Bounds::new(bounds.origin, size(length, length));
+                    let _ = window.paint_image(bounds, bounds, Corners::default(), image, 0, false);
+                }
+            },
+        )
+        .size_full()
     }
 }

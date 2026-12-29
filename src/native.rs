@@ -509,7 +509,7 @@ impl Native {
                     && !self.probe
                 {
                     self.last_click.set(None);
-                    let scale = side as f32 / crate::geometry::SIDE;
+                    let scale = side as f32 / depet::model::SIDE;
                     self.emit(Event::Release {
                         cursor,
                         anchor: [

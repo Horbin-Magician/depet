@@ -1,7 +1,7 @@
 //! A lazily allocated second GPUI surface. Only the yarn accepts input.
 use super::{
     desktop::Desktop,
-    geometry::Frame,
+    graphics::{Graphics, Sprite},
     native::Event,
     screen::{Placement, Screen},
 };
@@ -11,24 +11,25 @@ use depet::{
 };
 use gpui::{prelude::*, *};
 
-#[derive(Clone, Copy)]
-enum Sprite {
-    Yarn(f32),
-    Heart,
-    Dream,
-}
-
 pub struct Overlay {
     desktop: Desktop,
-    sprite: Sprite,
+    sprite: Sprite<'static>,
 }
 
 impl Overlay {
-    pub fn new(window: &Window, at: Placement, passive: bool) -> Self {
-        let desktop = Desktop::new(window, true, Some(at), Settings::default(), true, passive);
+    pub fn new(window: &Window, at: Placement, passive: bool, graphics: Graphics) -> Self {
+        let desktop = Desktop::new(
+            window,
+            true,
+            Some(at),
+            Settings::default(),
+            true,
+            passive,
+            graphics,
+        );
         Self {
             desktop,
-            sprite: Sprite::Heart,
+            sprite: Sprite::Heart(0.),
         }
     }
 
@@ -87,7 +88,11 @@ impl Overlay {
             || (pet.action == Action::Sleep && settings.mode != Mode::Quiet)
         {
             let heart = pet.action == Action::Purr;
-            let sprite = if heart { Sprite::Heart } else { Sprite::Dream };
+            let sprite = if heart {
+                Sprite::Heart(pet.age)
+            } else {
+                Sprite::Dream
+            };
             let mut p = screen.place(pet.body);
             let wave = (pet.age * 3.).sin();
             p.x += (if heart { 111. } else { 93. } * screen.scale).round() as i32;
@@ -109,12 +114,6 @@ impl Overlay {
 
 impl Render for Overlay {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let frame = match self.sprite {
-            Sprite::Yarn(angle) => Frame::yarn(angle),
-            Sprite::Heart => Frame::heart(),
-            Sprite::Dream => Frame::dream(),
-        };
-        let scale = self.desktop.prepare_frame(&frame, window);
-        super::art(frame, scale)
+        self.desktop.render(self.sprite, window)
     }
 }

@@ -1,5 +1,6 @@
 //! Screen pixels on one side of this module, local logical pet units on the other.
-use crate::geometry::SIDE;
+pub use depet::model::FOOT;
+use depet::model::SIDE;
 use depet::physics::{Body, World};
 use windows_sys::Win32::{
     Foundation::{POINT, RECT},
@@ -9,8 +10,6 @@ use windows_sys::Win32::{
         WindowsAndMessaging::GetCursorPos,
     },
 };
-
-pub const FOOT: f32 = 154.;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Placement {

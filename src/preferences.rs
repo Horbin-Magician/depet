@@ -1,8 +1,9 @@
 //! GPUI preferences. All edits use the same settings as the tray commands.
-use crate::{geometry::Frame, native::Native, startup};
+use crate::{native::Native, startup};
 use depet::config::{Mode, Settings};
 use gpui::{prelude::*, *};
 use std::rc::Rc;
+use std::sync::Arc;
 
 const BG: u32 = 0x191920;
 const PANEL: u32 = 0x24242e;
@@ -30,6 +31,7 @@ enum Edit {
 }
 
 pub struct Preferences {
+    portrait: Option<Arc<RenderImage>>,
     native: Rc<Native>,
     focus: FocusHandle,
     page: usize,
@@ -39,11 +41,17 @@ pub struct Preferences {
 }
 
 impl Preferences {
-    pub fn new(native: Rc<Native>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        native: Rc<Native>,
+        portrait: Option<Arc<RenderImage>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let last = native.settings.get();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         Self {
+            portrait,
             native,
             focus,
             page: 0,
@@ -411,15 +419,12 @@ impl Render for Preferences {
             _ => Self::appearance(s, cx),
         };
         let issue = self.native.issue.get();
+        let portrait = self.portrait.clone();
         let mascot = canvas(
             |_, _, _| (),
-            |bounds, _, window, _| {
-                let frame = Frame::sample(0.5, true, false);
-                for part in &frame.parts {
-                    super::paint(window, part, true, 0.42, bounds.origin);
-                }
-                for part in frame.parts.iter().chain(&frame.details) {
-                    super::paint(window, part, false, 0.42, bounds.origin);
+            move |bounds, _, window, _| {
+                if let Some(image) = portrait {
+                    let _ = window.paint_image(bounds, bounds, Corners::default(), image, 0, false);
                 }
             },
         )
@@ -478,7 +483,7 @@ impl Render for Preferences {
                                             div()
                                                 .text_size(px(12.))
                                                 .text_color(rgb(SUB))
-                                                .child("桌宠偏好设置"),
+                                                .child("3D 桌宠偏好设置"),
                                         ),
                                 )
                                 .child(Self::button(cx, 50, "召回桌宠", Edit::Summon, false)),
