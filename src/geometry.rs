@@ -1,4 +1,5 @@
-//! Original, temporary P0b character. One set of contours drives paint and hit testing.
+//! Original black kitten. One set of contours drives paint and hit testing.
+use crate::rig::Rig;
 use std::f32::consts::TAU;
 
 pub const SIDE: f32 = 180.;
@@ -6,8 +7,8 @@ pub const RIM: f32 = 1.8;
 pub type Pt = [f32; 2];
 pub type Contour = Vec<Pt>;
 
-const INK: u32 = 0x171723;
-const FUR: u32 = 0x232335;
+const INK: u32 = 0x13131d;
+const FUR: u32 = 0x1c1c29;
 const LIGHT: u32 = 0x36364c;
 
 pub struct Shape {
@@ -49,129 +50,327 @@ fn curve(start: Pt, segments: &[[Pt; 3]]) -> Contour {
     points
 }
 
+// A contour around two joint centers with round caps.
+fn bone(from: Pt, to: Pt, radius: f32) -> Contour {
+    let angle = (to[1] - from[1]).atan2(to[0] - from[0]);
+    let mut points = Vec::with_capacity(26);
+    for (p, base) in [(to, -0.25), (from, 0.25)] {
+        for i in 0..=12 {
+            let (y, x) = (angle + TAU * (base + i as f32 / 24.)).sin_cos();
+            points.push([p[0] + radius * x, p[1] + radius * y]);
+        }
+    }
+    points
+}
+
+fn bend(points: &mut [Pt], pivot: Pt, dest: Pt, scale: Pt, angle: f32) {
+    let (s, c) = angle.sin_cos();
+    for p in points {
+        let (x, y) = ((p[0] - pivot[0]) * scale[0], (p[1] - pivot[1]) * scale[1]);
+        *p = [dest[0] + x * c - y * s, dest[1] + x * s + y * c];
+    }
+}
+
 impl Frame {
     pub fn sample(seconds: f32, golden: bool, held: bool) -> Self {
-        let breath = (seconds * 2.3).sin();
-        let wave = (seconds * 2.).sin();
-        let (tx, ty) = (148. + wave * 15., 85. + 9. * (seconds * 2. + 0.5).cos());
-        let y = 1.4 * breath;
-        let mut parts = Vec::with_capacity(5);
-        let mut part = |color, points| parts.push(Shape { color, points });
+        Self::pose(&Rig {
+            age: seconds,
+            golden,
+            held: if held { 1. } else { 0. },
+            ..Default::default()
+        })
+    }
 
-        // Curled tail. The tip can pass through transparent areas of the window.
-        part(
+    fn part(&mut self, color: u32, points: Contour) {
+        self.parts.push(Shape { color, points });
+    }
+    fn detail(&mut self, color: u32, points: Contour) {
+        self.details.push(Shape { color, points });
+    }
+
+    pub fn pose(r: &Rig) -> Self {
+        let mut f = Self {
+            parts: Vec::with_capacity(20),
+            details: Vec::with_capacity(28),
+        };
+        let walk = r.walking;
+        let breath = (r.age * 2.3).sin();
+        let bounce = walk * r.phase.sin().abs();
+        let hip = [
+            82. + 8. * walk - 5. * r.side * walk,
+            119. - 6. * bounce + 9. * r.nap + 3. * r.squat - 9. * r.stretch,
+        ];
+        let rolling = (0.5 * r.roll).sin();
+        let wave = (r.age * 2.).sin();
+        let (tx, ty) = (148. + wave * 15., 85. + 9. * (r.age * 2. + 0.5).cos());
+        let mut tail = curve(
+            [93., 133.],
+            &[
+                [[139., 137.], [tx - 18., ty + 25.], [tx - 7., ty - 3.]],
+                [[tx - 3., ty - 13.], [tx + 11., ty - 7.], [tx + 7., ty + 4.]],
+                [[tx - 4., ty + 32.], [156., 156.], [93., 148.]],
+                [[85., 147.], [85., 133.], [93., 133.]],
+            ],
+        );
+        // Fold behind the torso on a turn and curl along the floor for sleep.
+        let flip = (1. + r.side) * 0.5;
+        for [x, y] in &mut tail {
+            let t = ((*x - 93.) / 66.).clamp(0., 1.);
+            *x += (180. - 2. * *x) * flip;
+            *y += (143. - *y) * 0.83 * r.nap - t * walk * (15. + 6. * r.phase.sin())
+                + t * 25. * r.held;
+        }
+        if flip > 0.5 {
+            tail.reverse();
+        }
+        f.part(INK, tail);
+        let leg = |f: &mut Self, front: bool, near: bool| {
+            let side = if front { 1. } else { -1. };
+            let sign = if near { 1. } else { -1. };
+            let stride = r.phase + if near == front { 0. } else { TAU * 0.5 };
+            let attach = [hip[0] + side * r.side * 22., hip[1] + 2.];
+            let paw = [
+                attach[0] + r.side * (sign * 6. + 14. * stride.cos()),
+                145. - 11. * stride.sin().max(0.),
+            ];
+            let joint = [
+                0.5 * (attach[0] + paw[0]) + 6. * side * r.side,
+                (attach[1] + paw[1]) * 0.5,
+            ];
+            let fur = if near { FUR } else { 0x10101b };
+            let width = (8. * walk).max(0.4);
+            f.part(fur, bone(attach, joint, width + 1.));
+            f.part(fur, bone(joint, paw, width));
+            f.part(
+                fur,
+                oval(paw[0] + r.side * 2., paw[1], 10. * walk, 7.5 * walk),
+            );
+        };
+        if walk > 0.1 {
+            leg(&mut f, false, false);
+            leg(&mut f, true, false);
+        }
+        f.part(
             INK,
-            curve(
-                [93., 133.],
-                &[
-                    [[139., 137.], [tx - 18., ty + 25.], [tx - 7., ty - 3.]],
-                    [[tx - 3., ty - 13.], [tx + 11., ty - 7.], [tx + 7., ty + 4.]],
-                    [[tx - 4., ty + 32.], [156., 156.], [93., 148.]],
-                    [[85., 147.], [85., 133.], [93., 133.]],
-                ],
+            oval(
+                hip[0],
+                hip[1],
+                35. + walk * 13. + r.nap * 12. + r.squat * 4.,
+                31. + breath - r.nap * 7. - r.squat * 3.,
             ),
         );
-        part(INK, oval(82., 119., 35., 31. + breath));
-        for x in [67., 97.] {
-            part(
-                FUR,
-                if held {
-                    oval(x, 152., 9., 15.)
-                } else {
-                    oval(x, 145., 11.5, 7.5)
-                },
-            );
+        if walk > 0.1 {
+            leg(&mut f, false, true);
+            leg(&mut f, true, true);
         }
-        part(
+        let reach = r.held + r.air * 0.45;
+        if walk < 0.94 {
+            for side in [-1., 1.] {
+                let bat = if side * r.side > 0. { r.bat } else { 0. };
+                let center = [
+                    hip[0] + side * (15. + r.stretch * 11. + bat * 37. + reach * 3.),
+                    145. + 7. * reach - 22. * bat,
+                ];
+                let size = 1. - walk;
+                if bat > 0.01 || r.stretch > 0.1 || reach > 0.01 {
+                    f.part(
+                        FUR,
+                        bone([hip[0] + side * 14., hip[1] + 5.], center, 8.5 * size),
+                    );
+                }
+                f.part(
+                    FUR,
+                    oval(
+                        center[0],
+                        center[1],
+                        (11.5 - reach * 2.) * size,
+                        (7.5 + reach * 7.) * size,
+                    ),
+                );
+                for offset in [-2.5, 2.5] {
+                    f.detail(
+                        LIGHT,
+                        oval(
+                            center[0] + offset * size,
+                            center[1] + (4. + reach * 5.) * size,
+                            1. * size,
+                            2.1 * size,
+                        ),
+                    );
+                }
+            }
+        }
+
+        // A small moon on the chest disappears behind the chin when curled up.
+        if walk < 0.4 && r.nap < 0.1 && r.stretch < 0.2 {
+            let y = hip[1] + 2. + breath;
+            f.detail(0x9193b4, oval(82., y, 6., 5.));
+            f.detail(INK, oval(84., y - 2., 5.8, 4.8));
+        }
+        let head = [
+            82. + 8. * walk + walk * r.side * 26. + r.head[0] * 4. - r.nap * 3.,
+            76. + 1.4 * breath + 15. * walk - 4. * bounce
+                + 37. * r.nap
+                + 23. * r.stretch
+                + 13. * r.squat
+                - 5. * r.held
+                + r.head[1] * 2.
+                - r.happy * 2.,
+        ];
+        let tilt = r.head[0] * 0.085 + r.happy * 0.08 * (r.age * 5.).sin() + walk * r.side * 0.035;
+        let scale = [
+            1. - 0.12 * walk + 0.05 * r.squat,
+            1. - 0.12 * walk - 0.23 * r.nap - 0.1 * r.squat,
+        ];
+        let head_index = f.parts.len();
+        let detail_index = f.details.len();
+        f.face(r);
+        for shape in f.parts[head_index..]
+            .iter_mut()
+            .chain(&mut f.details[detail_index..])
+        {
+            bend(&mut shape.points, [82., 76.], head, scale, tilt);
+        }
+        if rolling > 0. {
+            for shape in f.parts.iter_mut().chain(&mut f.details) {
+                bend(
+                    &mut shape.points,
+                    [90., 90.],
+                    [90., 90. + rolling * 6.],
+                    [1. - rolling * 0.18; 2],
+                    r.roll,
+                );
+            }
+        }
+        if rolling > 0. {
+            // Keep the changing support point on the ground during a roll.
+            let bottom = f
+                .parts
+                .iter()
+                .flat_map(|s| &s.points)
+                .map(|p| p[1])
+                .fold(0f32, f32::max);
+            for part in f.parts.iter_mut().chain(&mut f.details) {
+                for p in &mut part.points {
+                    p[1] += 152.5 - bottom;
+                }
+            }
+        }
+        f
+    }
+
+    fn face(&mut self, r: &Rig) {
+        let twitch = ((r.age.rem_euclid(5.6) - 3.4).abs() * 6.).min(1.);
+        let curl = (1. - twitch) * 5. + r.air * 4.;
+        self.part(
             FUR,
             curve(
-                [37., 68. + y],
+                [37., 68.],
                 &[
-                    [[36., 56. + y], [35., 28. + y], [41., 26. + y]],
-                    [[46., 24. + y], [58., 36. + y], [64., 42. + y]],
-                    [[74., 39. + y], [90., 39. + y], [100., 42. + y]],
-                    [[106., 36. + y], [118., 24. + y], [123., 26. + y]],
-                    [[129., 28. + y], [128., 56. + y], [127., 68. + y]],
-                    [[139., 101. + y], [113., 111. + y], [82., 111. + y]],
-                    [[51., 111. + y], [25., 101. + y], [37., 68. + y]],
+                    [
+                        [36., 56.],
+                        [35. - curl, 28. + curl],
+                        [41. - curl, 26. + curl],
+                    ],
+                    [[46. - curl, 24. + curl], [58., 36.], [64., 42.]],
+                    [[74., 39.], [90., 39.], [100., 42.]],
+                    [[106., 36.], [118., 24.], [123., 26.]],
+                    [[129., 28.], [128., 56.], [127., 68.]],
+                    [[139., 101.], [113., 111.], [82., 111.]],
+                    [[51., 111.], [25., 101.], [37., 68.]],
                 ],
             ),
         );
-
-        let mut details = Vec::new();
-        let mut detail = |color, points| details.push(Shape { color, points });
-        let open = ((seconds.rem_euclid(4.4) - 2.2).abs() * 10.).clamp(0.07, 1.);
+        let blink = ((r.age.rem_euclid(4.4) - 2.2).abs() * 10.).min(1.);
+        let open = (blink * (1. - r.nap) * (1. - r.happy)).max(0.05);
+        let look = r.head[0] * 3.5 + r.side * r.walking * 7.;
         for side in [-1., 1.] {
-            let x = 82. + 21. * side;
+            let x = 82. + look + 21. * side;
             let u = 82. + 39. * side;
-            detail(
-                0x986079,
+            self.detail(
+                0xaa637d,
                 curve(
-                    [u, 36. + y],
+                    [u, 37.],
                     &[
+                        [[u + side * 2., 38.], [u + side * 2., 53.], [u + side, 56.]],
                         [
-                            [u + side * 2., 38. + y],
-                            [u + side * 2., 53. + y],
-                            [u + side, 56. + y],
+                            [u - side * 2., 52.],
+                            [u - side * 8., 48.],
+                            [u - side * 12., 47.],
                         ],
-                        [
-                            [u - side * 2., 52. + y],
-                            [u - side * 8., 48. + y],
-                            [u - side * 12., 47. + y],
-                        ],
-                        [
-                            [u - side * 9., 43. + y],
-                            [u - side * 3., 37. + y],
-                            [u, 36. + y],
-                        ],
+                        [[u - side * 9., 43.], [u - side * 3., 37.], [u, 37.]],
                     ],
                 ),
             );
-            detail(
-                if golden { 0xffbf42 } else { 0x70e4c4 },
-                oval(x, 77. + y, 11., 13. * open),
-            );
-            if open > 0.3 {
-                detail(
-                    0x10101a,
-                    oval(
-                        x - side * 1.5,
-                        77. + y,
-                        if held { 7.8 } else { 5.3 },
-                        10. * open,
+            if open < 0.26 {
+                let lift = r.happy * 5. - r.nap * 4.;
+                self.detail(
+                    0xf4d6ac,
+                    curve(
+                        [x - 9., 78.],
+                        &[
+                            [[x - 5., 76. - lift], [x + 5., 76. - lift], [x + 9., 78.]],
+                            [[x + 5., 80. - lift], [x - 5., 80. - lift], [x - 9., 78.]],
+                        ],
                     ),
                 );
-                detail(
+            } else {
+                self.detail(
+                    if r.golden { 0xffbf42 } else { 0x70e4c4 },
+                    oval(x, 77., 11., 13. * open),
+                );
+                let pupil = [x - side * 1. + r.eyes[0] * 3., 77. + r.eyes[1] * 2. * open];
+                self.detail(
+                    0x0d0e17,
+                    oval(pupil[0], pupil[1], 5.6 + r.held * 1.4, 10. * open),
+                );
+                self.detail(
                     0xfffdf5,
-                    oval(x - side * 1.5 - 2., 77. + y - 5. * open, 2., 2. * open),
+                    oval(pupil[0] - 2., pupil[1] - 4.8 * open, 2., 2. * open),
+                );
+                self.detail(
+                    0xffe2aa,
+                    oval(pupil[0] + 2., pupil[1] + 4.5 * open, 0.85, 0.85 * open),
                 );
             }
-            detail(LIGHT, oval(82. + side * 36., 91. + y, 4., 1.7));
-            for offset in [-2.5, 2.5] {
-                detail(
-                    LIGHT,
-                    oval(
-                        82. + side * 15. + offset,
-                        if held { 161. } else { 149. },
-                        1.,
-                        2.1,
+            self.detail(
+                if r.happy > 0.4 { 0xcd7586 } else { LIGHT },
+                oval(82. + side * 35. + look * 0.4, 91., 4.5, 1.75),
+            );
+        }
+        let x = 82. + look;
+        self.detail(
+            0xf4a4a1,
+            curve(
+                [x - 3.8, 89.],
+                &[
+                    [[x - 4., 87.], [x + 4., 87.], [x + 3.8, 89.]],
+                    [[x + 3., 90.], [x + 1., 92.], [x, 92.]],
+                    [[x - 1., 92.], [x - 3., 90.], [x - 3.8, 89.]],
+                ],
+            ),
+        );
+        if r.mew > 0.08 {
+            self.detail(0x0e0d19, oval(x, 96. + r.mew, 5.5, 5.5 * r.mew));
+            self.detail(0xde839d, oval(x, 96. + r.mew * 4., 3.7, r.mew * 2.));
+        } else {
+            for side in [-1., 1.] {
+                self.detail(
+                    0xb3a5b8,
+                    curve(
+                        [x, 93.],
+                        &[
+                            [
+                                [x + 2. * side, 96.],
+                                [x + 5. * side, 96.],
+                                [x + 7. * side, 93.],
+                            ],
+                            [[x + 6. * side, 98.], [x + side, 98.], [x, 94.]],
+                        ],
                     ),
                 );
             }
         }
-        detail(
-            0xf4a4a1,
-            curve(
-                [78., 89. + y],
-                &[
-                    [[78., 87. + y], [86., 87. + y], [86., 89. + y]],
-                    [[86., 90. + y], [83., 93. + y], [82., 93. + y]],
-                    [[81., 93. + y], [78., 90. + y], [78., 89. + y]],
-                ],
-            ),
-        );
-        detail(LIGHT, oval(82., 122. + y, 11., 4.));
-        Self { parts, details }
     }
 }
 
@@ -242,5 +441,35 @@ mod tests {
         assert!(a == Mask::new(&Frame::sample(0., false, false), 1.));
         assert!(a != Mask::new(&Frame::sample(1., true, false), 1.));
         assert!(a != Mask::new(&Frame::sample(0., true, false), 1.5));
+    }
+    #[test]
+    fn extreme_poses_fit_the_window() {
+        for i in 0..=180 {
+            let t = i as f32 * TAU / 180.;
+            let mut rig = Rig {
+                age: t,
+                phase: t,
+                head: [t.sin(), t.cos()],
+                eyes: [t.sin(), t.cos()],
+                ..Default::default()
+            };
+            for action in 0..10 {
+                rig.walking = if action == 0 || action == 1 { 1. } else { 0. };
+                rig.side = if action % 2 == 0 { 1. } else { -1. };
+                rig.held = if action == 2 { 1. } else { 0. };
+                rig.stretch = if action == 3 { 1. } else { 0. };
+                rig.nap = if action == 4 { 1. } else { 0. };
+                rig.roll = if action == 5 { t } else { 0. };
+                rig.bat = if action == 6 || action == 7 { 1. } else { 0. };
+                rig.squat = if action == 8 { 1. } else { 0. };
+                let f = Frame::pose(&rig);
+                for p in f.parts.iter().flat_map(|s| &s.points) {
+                    assert!(
+                        p.iter().all(|v| *v > RIM && *v < SIDE - RIM),
+                        "pose {action}, frame {i} at {p:?}"
+                    );
+                }
+            }
+        }
     }
 }

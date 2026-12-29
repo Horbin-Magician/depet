@@ -29,7 +29,12 @@ fn region(mask: &Mask) -> HRGN {
 }
 
 impl Desktop {
-    pub fn new(window: &gpui::Window, clip: bool) -> Self {
+    pub fn new(
+        window: &gpui::Window,
+        clip: bool,
+        initial: Option<crate::screen::Placement>,
+        settings: depet::config::Settings,
+    ) -> Self {
         let RawWindowHandle::Win32(handle) =
             HasWindowHandle::window_handle(window).unwrap().as_raw()
         else {
@@ -65,13 +70,17 @@ impl Desktop {
             );
         }
         let mut desktop = Self {
-            native: Native::install(hwnd),
+            native: Native::install(hwnd, settings, initial.is_none()),
             hwnd,
             clip,
             mask: None,
         };
         desktop.sync_mask(&Frame::sample(0., true, false), window.scale_factor());
-        desktop.native.center(POINT::default());
+        if let Some(placement) = initial {
+            desktop.native.place_now(placement);
+        } else {
+            desktop.native.center(POINT::default());
+        }
         // Register the recovery entry and establish the region before showing.
         unsafe {
             SetWindowPos(

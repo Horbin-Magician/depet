@@ -31,6 +31,53 @@ impl Drag {
     }
 }
 
+/// Short physical motion history, kept in memory only while grabbing the pet.
+#[derive(Default)]
+pub struct Trail(std::collections::VecDeque<(std::time::Instant, [i32; 2])>);
+
+impl Trail {
+    pub fn add(&mut self, now: std::time::Instant, point: [i32; 2]) {
+        while self
+            .0
+            .front()
+            .is_some_and(|(at, _)| now.duration_since(*at).as_millis() > 80)
+        {
+            self.0.pop_front();
+        }
+        if self
+            .0
+            .back()
+            .is_some_and(|(at, _)| now.duration_since(*at).as_millis() < 2)
+        {
+            self.0.pop_back();
+        }
+        self.0.push_back((now, point));
+    }
+    pub fn velocity(&self) -> [f32; 2] {
+        let (Some((a, start)), Some((b, end))) = (self.0.front(), self.0.back()) else {
+            return [0.; 2];
+        };
+        let dt = b.duration_since(*a).as_secs_f32();
+        if dt < 0.008 {
+            return [0.; 2];
+        }
+        [
+            (end[0] - start[0]) as f32 / dt,
+            (start[1] - end[1]) as f32 / dt,
+        ]
+    }
+}
+
+#[test]
+fn trail_expires_and_y_points_up() {
+    let mut trail = Trail::default();
+    let start = std::time::Instant::now();
+    trail.add(start, [0, 0]);
+    trail.add(start + std::time::Duration::from_millis(50), [25, -10]);
+    assert_eq!(trail.velocity(), [500., 200.]);
+    trail.add(start + std::time::Duration::from_millis(151), [25, -10]);
+    assert_eq!(trail.velocity(), [0., 0.]);
+}
 #[cfg(test)]
 mod tests {
     use super::*;

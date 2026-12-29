@@ -1,8 +1,16 @@
 //! Native events run on GPUI's UI thread. Never borrow the GPUI app from a
 //! subclass callback: changing capture or moving a window can re-enter it.
-use crate::drag::Drag;
 use crate::tray::{self, Action, Tray};
-use std::{cell::Cell, rc::Rc};
+use crate::{
+    drag::{Drag, Trail},
+    screen::Placement,
+};
+use depet::config::Settings;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Instant,
+};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::{
@@ -14,7 +22,8 @@ use windows_sys::Win32::{
     UI::{
         HiDpi::GetDpiForWindow,
         Input::KeyboardAndMouse::{
-            GetAsyncKeyState, GetCapture, ReleaseCapture, SetCapture, VK_LBUTTON, VK_RBUTTON,
+            GetAsyncKeyState, GetCapture, GetDoubleClickTime, ReleaseCapture, SetCapture,
+            VK_LBUTTON, VK_RBUTTON,
         },
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::*,
@@ -22,21 +31,46 @@ use windows_sys::Win32::{
 };
 
 const DRAG_TIMER: usize = 0xd301;
+const MOVE: u32 = WM_APP + 0x32;
+
+#[derive(Clone, Copy)]
+pub enum Event {
+    Release {
+        anchor: [i32; 2],
+        velocity: [f32; 2],
+    },
+    Tap,
+    Jump,
+    Recall,
+    Restore,
+}
 
 pub struct Native {
     hwnd: HWND,
     drag: Cell<Option<Drag>>,
     pub golden: Cell<bool>,
     tray: Tray,
+    pub settings: Cell<Settings>,
+    pub events: RefCell<Vec<Event>>,
+    pending: Cell<Option<Placement>>,
+    trail: RefCell<Trail>,
+    last_click: Cell<Option<(Instant, [i32; 2])>>,
+    pub probe: bool,
 }
 
 impl Native {
-    pub fn install(hwnd: HWND) -> Rc<Self> {
+    pub fn install(hwnd: HWND, settings: Settings, probe: bool) -> Rc<Self> {
         let state = Rc::new(Self {
             hwnd,
             drag: Cell::new(None),
             golden: Cell::new(true),
             tray: Tray::new(hwnd),
+            settings: Cell::new(settings),
+            events: RefCell::default(),
+            pending: Cell::default(),
+            trail: RefCell::default(),
+            last_click: Cell::default(),
+            probe,
         });
         // The subclass owns one strong reference until WM_NCDESTROY.
         let data = Rc::into_raw(state.clone());
@@ -47,8 +81,70 @@ impl Native {
             }
             WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
         }
-        state.tray.register();
+        if !state.tray.register() {
+            state.restore_mode();
+        }
         state
+    }
+
+    pub fn emit(&self, event: Event) {
+        self.events.borrow_mut().push(event);
+    }
+
+    pub fn pressed(&self) -> bool {
+        self.drag.get().is_some()
+    }
+
+    pub fn position(&self) -> Option<Placement> {
+        let mut r = RECT::default();
+        (unsafe { GetWindowRect(self.hwnd, &mut r) } != 0).then_some(Placement {
+            x: r.left,
+            y: r.top,
+            side: r.right - r.left,
+        })
+    }
+
+    // WM_MOVE can synchronously enter GPUI. Queue changes after its update
+    // and coalesce outstanding placements, giving pointer capture priority.
+    pub fn schedule(&self, p: Placement) {
+        if self.pressed() || (self.pending.get().is_none() && self.position() == Some(p)) {
+            return;
+        }
+        if self.pending.replace(Some(p)).is_none()
+            && unsafe { PostMessageW(self.hwnd, MOVE, 0, 0) } == 0
+        {
+            self.pending.set(None);
+        }
+    }
+
+    pub fn place_now(&self, p: Placement) {
+        if self.pressed() {
+            return;
+        }
+        unsafe {
+            let flags = SWP_NOACTIVATE
+                | SWP_NOZORDER
+                | if self.position().is_some_and(|old| old.side == p.side) {
+                    SWP_NOSIZE
+                } else {
+                    0
+                };
+            SetWindowPos(
+                self.hwnd,
+                std::ptr::null_mut(),
+                p.x,
+                p.y,
+                p.side,
+                p.side,
+                flags,
+            );
+        }
+    }
+
+    fn restore_mode(&self) {
+        let mut settings = self.settings.get();
+        settings.restore();
+        self.settings.set(settings);
     }
 
     pub fn visible(&self) -> bool {
@@ -105,6 +201,7 @@ impl Native {
                     ShowWindow(self.hwnd, SW_HIDE);
                 }
                 Action::TogglePass => {
+                    self.restore_mode();
                     let pass =
                         GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT != 0;
                     self.set_pass(!pass);
@@ -115,12 +212,17 @@ impl Native {
                     PostMessageW(self.hwnd, WM_CLOSE, 0, 0);
                 }
                 Action::Restore | Action::Recall | Action::ToggleVisibility => {
+                    self.restore_mode();
                     self.set_pass(false);
                     if action == Action::Recall {
                         let mut cursor = POINT::default();
-                        if GetCursorPos(&mut cursor) != 0 {
+                        if !self.probe {
+                            self.emit(Event::Recall);
+                        } else if GetCursorPos(&mut cursor) != 0 {
                             self.center(cursor);
                         }
+                    } else if action == Action::Restore {
+                        self.emit(Event::Restore);
                     }
                     ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
                 }
@@ -138,6 +240,7 @@ impl Native {
 
     fn begin(&self, lparam: LPARAM) {
         self.cancel();
+        self.pending.set(None);
         let mut rect = RECT::default();
         let mut press = POINT {
             x: lparam as i16 as i32,
@@ -158,6 +261,9 @@ impl Native {
                 [rect.left, rect.top],
                 self.dpi_scale(),
             )));
+            self.trail
+                .borrow_mut()
+                .add(Instant::now(), [press.x, press.y]);
             // A background window cannot rely on capture outside its visible
             // region. Poll only while pressed to catch fast exits and releases.
             if SetTimer(self.hwnd, DRAG_TIMER, 15, None) == 0 {
@@ -168,6 +274,7 @@ impl Native {
 
     fn cancel(&self) {
         if self.drag.take().is_some() {
+            self.trail.replace(Trail::default());
             unsafe {
                 KillTimer(self.hwnd, DRAG_TIMER);
                 if GetCapture() == self.hwnd {
@@ -193,12 +300,44 @@ impl Native {
                 VK_RBUTTON
             };
             let released = up || GetAsyncKeyState(button as i32) >= 0;
-            let target = drag.target([point.x, point.y], self.dpi_scale());
+            let cursor = [point.x, point.y];
+            let now = Instant::now();
+            self.trail.borrow_mut().add(now, cursor);
+            let target = drag.target(cursor, self.dpi_scale());
             self.drag.set(Some(drag));
             if released {
+                let velocity = self.trail.borrow().velocity();
                 self.cancel();
                 if !drag.moving {
-                    self.golden.set(!self.golden.get());
+                    if self.probe {
+                        self.golden.set(!self.golden.get());
+                    }
+                    let double =
+                        self.last_click
+                            .replace(Some((now, cursor)))
+                            .is_some_and(|(t, p)| {
+                                now.duration_since(t).as_millis() < GetDoubleClickTime() as u128
+                                    && p[0].abs_diff(cursor[0]) < 10
+                                    && p[1].abs_diff(cursor[1]) < 10
+                            });
+                    if double {
+                        self.last_click.set(None);
+                    }
+                    self.emit(if double { Event::Jump } else { Event::Tap });
+                } else if let Some([x, y]) = target
+                    && !self.probe
+                {
+                    self.last_click.set(None);
+                    let scale = self
+                        .position()
+                        .map_or(1., |p| p.side as f32 / crate::geometry::SIDE);
+                    self.emit(Event::Release {
+                        anchor: [
+                            x + (90. * scale).round() as i32,
+                            y + (crate::screen::FOOT * scale).round() as i32,
+                        ],
+                        velocity,
+                    });
                 }
             }
             if let Some([x, y]) = target {
@@ -207,7 +346,7 @@ impl Native {
                     self.cancel();
                     return;
                 }
-                let [x, y] = if released {
+                let [x, y] = if released && self.probe {
                     clamp_to_work_area(
                         point,
                         [x, y],
@@ -233,6 +372,11 @@ impl Native {
 
     fn handle(&self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         match msg {
+            MOVE => {
+                if let Some(p) = self.pending.take() {
+                    self.place_now(p);
+                }
+            }
             // GPUI 0.3 otherwise returns MA_ACTIVATE, overriding WS_EX_NOACTIVATE.
             WM_MOUSEACTIVATE => return Some(MA_NOACTIVATE as LRESULT),
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => self.begin(lp),

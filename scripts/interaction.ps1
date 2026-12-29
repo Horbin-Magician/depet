@@ -156,7 +156,7 @@ try {
     $editor.Select(3,0)
     Wait-Desktop
     Assert-Editor
-    $proc = Start-Process -FilePath $exe -WindowStyle Hidden -PassThru
+    $proc = Start-Process -FilePath $exe -ArgumentList "--probe" -WindowStyle Hidden -PassThru
     for ($i=0; $i -lt 50; $i++) {
         Wait-Desktop
         if ($proc.HasExited) { throw "Exited $($proc.ExitCode)" }

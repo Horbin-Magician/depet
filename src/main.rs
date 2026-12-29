@@ -1,61 +1,212 @@
-//! Windows desktop companion prototype. No upstream assets.
+//! DePet — an offline, non-activating Windows companion.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 mod desktop;
 mod drag;
 mod geometry;
 mod native;
+mod rig;
+mod screen;
 mod tray;
 
+use depet::{
+    behavior::{Action, Pet},
+    config::{self, Settings, Store},
+};
 use desktop::Desktop;
 use geometry::{Frame, RIM, SIDE, Shape};
 use gpui::{prelude::*, *};
-use std::time::{Duration, Instant};
+use native::Event;
+use screen::{FOOT, Screen, cursor};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
-struct Pet {
-    desktop: Desktop,
-    start: Instant,
+struct Launch {
+    probe: bool,
+    raw: bool,
+    dir: PathBuf,
 }
 
-impl Pet {
-    fn new(window: &Window, clip: bool, cx: &mut Context<Self>) -> Self {
+struct Companion {
+    rig: rig::Rig,
+    state: Pet,
+    last: Instant,
+    desktop: Desktop,
+    screen: Screen,
+    store: Option<Store>,
+    check_screen: Instant,
+    next_save: Instant,
+}
+
+impl Companion {
+    fn new(window: &Window, launch: Launch, cx: &mut Context<Self>) -> Self {
+        let (store, settings) = if launch.probe {
+            (None, Settings::default())
+        } else {
+            let (store, settings) = Store::load(&launch.dir);
+            (Some(store), settings)
+        };
+        let screen = Screen::resolve(settings.location.unwrap_or([0, 0]), settings.zoom)
+            .expect("primary work area");
+        let world = screen.world();
+        let x = settings
+            .location
+            .filter(|&at| screen.contains(at))
+            .map_or(world.width * 0.74, |at| screen.local(at)[0]);
+        let mut state = Pet::new(world, x, settings.mode, rand::random());
+        if settings.location.is_some() {
+            state.drop_at(x, 0., [0.; 2]);
+        }
+        let initial = (!launch.probe).then(|| screen.place(state.body));
+        let desktop = Desktop::new(window, !launch.raw, initial, settings);
         cx.spawn(async move |this, cx| {
-            let mut delay = 33;
+            let mut delay = 16;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(delay))
                     .await;
-                let Ok(next) = this.update(cx, |pet, cx| {
-                    if !pet.desktop.native.visible() {
-                        return 250;
-                    }
-                    cx.notify();
-                    if pet.desktop.native.dragging() {
-                        16
-                    } else {
-                        33
-                    }
-                }) else {
+                let Ok(next) = this.update(cx, |view, cx| view.tick(cx)) else {
                     break;
                 };
                 delay = next;
             }
         })
         .detach();
+        let now = Instant::now();
         Self {
-            desktop: Desktop::new(window, clip),
-            start: Instant::now(),
+            rig: rig::Rig::default(),
+            state,
+            last: now,
+            desktop,
+            screen,
+            store,
+            check_screen: now,
+            next_save: now + Duration::from_secs(1),
+        }
+    }
+
+    fn tick(&mut self, cx: &mut Context<Self>) -> u64 {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last).as_secs_f32();
+        self.last = now;
+        let native = &self.desktop.native;
+        let events = std::mem::take(&mut *native.events.borrow_mut());
+        if native.probe {
+            if !native.visible() {
+                return 250;
+            }
+            self.rig.age += dt;
+            self.rig.golden = native.golden.get();
+            self.rig.held = if native.dragging() { 1. } else { 0. };
+            cx.notify();
+            return 33;
+        }
+        let mut settings = native.settings.get();
+        let cursor = cursor();
+        if now >= self.check_screen && !native.pressed() {
+            let anchor = self.screen.location(self.state.body.x);
+            if let Some(screen) = Screen::resolve(anchor, settings.zoom)
+                && screen != self.screen
+            {
+                self.state.resize(screen.world(), screen.local(anchor)[0]);
+                self.screen = screen;
+            }
+            self.check_screen = now + Duration::from_millis(500);
+        }
+        self.state.set_mode(settings.mode);
+        let mut dropped = false;
+        for event in events {
+            match event {
+                Event::Tap => self.state.touch(false),
+                Event::Jump => self.state.jump(),
+                Event::Restore => self.state.wake(),
+                Event::Recall => {
+                    if let Some(screen) = Screen::resolve(cursor.unwrap_or([0, 0]), settings.zoom) {
+                        self.screen = screen;
+                        self.state
+                            .resize(screen.world(), screen.world().width * 0.5);
+                        self.state.recall(screen.world().width * 0.5);
+                    }
+                }
+                Event::Release { anchor, velocity } => {
+                    if let Some(screen) = Screen::resolve(cursor.unwrap_or(anchor), settings.zoom) {
+                        self.screen = screen;
+                        let [x, y] = screen.local(anchor);
+                        self.state.resize(screen.world(), x);
+                        self.state.drop_at(x, y, velocity.map(|v| v / screen.scale));
+                        dropped = true;
+                    }
+                }
+            }
+        }
+        if native.dragging() {
+            self.state.hold();
+        } else if self.state.action == Action::Held
+            && let Some(pos) = native.position()
+        {
+            let anchor = [
+                pos.x + pos.side / 2,
+                pos.y + (FOOT * pos.side as f32 / SIDE).round() as i32,
+            ];
+            let [x, y] = self.screen.local(anchor);
+            self.state.drop_at(x, y, [0.; 2]);
+        }
+        if !native.visible() {
+            return 200;
+        }
+        let local = cursor
+            .filter(|&p| self.screen.contains(p))
+            .map(|p| self.screen.local(p));
+        if !native.pressed() || native.dragging() {
+            self.state
+                .tick(if dropped { 0. } else { dt }, &settings, local);
+        }
+        self.rig.update(&self.state, dt.min(0.16));
+        if !native.pressed() {
+            native.schedule(self.screen.place(self.state.body));
+            settings.location = Some(self.screen.location(self.state.body.x));
+            native.settings.set(settings);
+        }
+        if now >= self.next_save
+            && !matches!(
+                self.state.action,
+                Action::Held | Action::Air | Action::Walk | Action::Run
+            )
+        {
+            self.save();
+            self.next_save = now + Duration::from_secs(2);
+        }
+        cx.notify();
+        match self.state.action {
+            Action::Sleep if self.state.elapsed > 1. => 200,
+            Action::Sit | Action::Watch => 66,
+            Action::Walk => 32,
+            _ => 15,
+        }
+    }
+
+    fn save(&mut self) {
+        if let Some(store) = &mut self.store {
+            let _ = store.save(self.desktop.native.settings.get());
         }
     }
 }
 
-fn paint(window: &mut Window, shape: &Shape, border: bool) {
+impl Drop for Companion {
+    fn drop(&mut self) {
+        self.save();
+    }
+}
+
+fn paint(window: &mut Window, shape: &Shape, border: bool, scale: f32) {
     let points: Vec<_> = shape
         .points
         .iter()
-        .map(|&[x, y]| point(px(x), px(y)))
+        .map(|&[x, y]| point(px(x * scale), px(y * scale)))
         .collect();
     let (mut builder, color) = if border {
-        (PathBuilder::stroke(px(2. * RIM)), 0xfff8e9)
+        (PathBuilder::stroke(px(2. * RIM * scale)), 0xfff8e9)
     } else {
         (PathBuilder::fill(), shape.color)
     };
@@ -65,33 +216,40 @@ fn paint(window: &mut Window, shape: &Shape, border: bool) {
     }
 }
 
-impl Render for Pet {
+impl Render for Companion {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let frame = Frame::sample(
-            self.start.elapsed().as_secs_f32(),
-            self.desktop.native.golden.get(),
-            self.desktop.native.dragging(),
-        );
-        self.desktop.sync_mask(&frame, window.scale_factor());
-        div().size_full().child(
-            canvas(
-                |_, _, _| (),
-                move |_, _, window, _| {
-                    for shape in &frame.parts {
-                        paint(window, shape, true);
-                    }
-                    for shape in frame.parts.iter().chain(&frame.details) {
-                        paint(window, shape, false);
-                    }
-                },
-            )
-            .size_full(),
+        let frame = Frame::pose(&self.rig);
+        let scale = window.viewport_size().width.as_f32() / SIDE;
+        self.desktop
+            .sync_mask(&frame, window.scale_factor() * scale);
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                for shape in &frame.parts {
+                    paint(window, shape, true, scale);
+                }
+                for shape in frame.parts.iter().chain(&frame.details) {
+                    paint(window, shape, false, scale);
+                }
+            },
         )
+        .size_full()
     }
 }
 
 fn main() {
-    let clip = !std::env::args().any(|arg| arg == "--raw");
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let launch = Launch {
+        probe: args
+            .iter()
+            .any(|s| s == "--probe" || s == "--clip" || s == "--raw"),
+        raw: args.iter().any(|s| s == "--raw"),
+        dir: args
+            .windows(2)
+            .find(|v| v[0] == "--data-dir")
+            .map(|v| PathBuf::from(&v[1]))
+            .unwrap_or_else(config::directory),
+    };
     gpui_platform::application().run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let bounds = Bounds::centered(None, size(px(SIDE), px(SIDE)), cx);
@@ -106,7 +264,7 @@ fn main() {
                 window_background: WindowBackgroundAppearance::Transparent,
                 ..Default::default()
             },
-            move |window, cx| cx.new(|cx| Pet::new(window, clip, cx)),
+            move |window, cx| cx.new(|cx| Companion::new(window, launch, cx)),
         )
         .detach_and_log_err(cx);
     });
