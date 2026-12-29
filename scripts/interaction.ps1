@@ -1,5 +1,5 @@
 # Explicit desktop test. Moves the pointer and clicks only on owned test windows.
-param([switch]$AllowMouse, [ValidateSet("debug","release")] [string]$Profile = "debug")
+param([switch]$AllowMouse,[switch]$Live, [ValidateSet("debug","release")] [string]$Profile = "debug")
 $ErrorActionPreference = 'Stop'
 if (!$AllowMouse) { throw 'Use -AllowMouse on an unlocked, idle Windows desktop.' }
 Add-Type -AssemblyName System.Windows.Forms
@@ -156,7 +156,15 @@ try {
     $editor.Select(3,0)
     Wait-Desktop
     Assert-Editor
-    $proc = Start-Process -FilePath $exe -ArgumentList "--probe" -WindowStyle Hidden -PassThru
+    $options = "--probe"
+    if ($Live) {
+        $dir = Join-Path $PSScriptRoot ("../target/test-" + [guid]::NewGuid().ToString("N"))
+        [void](New-Item -ItemType Directory -Path $dir)
+        $pref = Join-Path $dir "settings.json"
+        '{"mode":"stay"}' | Set-Content -LiteralPath $pref -Encoding utf8NoBOM
+        $options = '--data-dir "' + $dir + '"'
+    }
+    $proc = Start-Process -FilePath $exe -ArgumentList $options -WindowStyle Hidden -PassThru
     for ($i=0; $i -lt 50; $i++) {
         Wait-Desktop
         if ($proc.HasExited) { throw "Exited $($proc.ExitCode)" }
@@ -166,6 +174,10 @@ try {
     Assert-Pet ($pet -ne 0) 'visible pet'
     Wait-Desktop 350
     Assert-Editor
+    if ($Live) {
+        . "$PSScriptRoot/product.ps1"
+        return
+    }
     $r = [PetInput]::Bounds($pet)
     $side = $r.Right-$r.Left
     $jump = [Math]::Min(($side+35), ($area.Right-$r.Right-1))

@@ -34,6 +34,7 @@ impl Desktop {
         clip: bool,
         initial: Option<crate::screen::Placement>,
         settings: depet::config::Settings,
+        prop: bool,
     ) -> Self {
         let RawWindowHandle::Win32(handle) =
             HasWindowHandle::window_handle(window).unwrap().as_raw()
@@ -70,7 +71,7 @@ impl Desktop {
             );
         }
         let mut desktop = Self {
-            native: Native::install(hwnd, settings, initial.is_none()),
+            native: Native::install(hwnd, settings, initial.is_none(), prop),
             hwnd,
             clip,
             mask: None,
@@ -80,6 +81,9 @@ impl Desktop {
             desktop.native.place_now(placement);
         } else {
             desktop.native.center(POINT::default());
+        }
+        if prop {
+            return desktop;
         }
         // Register the recovery entry and establish the region before showing.
         unsafe {

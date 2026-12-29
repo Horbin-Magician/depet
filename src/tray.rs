@@ -21,6 +21,7 @@ pub enum Action {
     Stroke,
     Sleep,
     Roll,
+    Yarn,
     ToggleVisibility,
     TogglePass,
     Restore,
@@ -32,6 +33,7 @@ pub enum Action {
 pub struct MenuState {
     pub mode: Mode,
     pub asleep: bool,
+    pub yarn: bool,
 }
 
 pub struct Tray {
@@ -161,6 +163,16 @@ impl Tray {
                     },
                 );
                 AppendMenuW(menu, active, 12, w!("打个滚(&B)"));
+                AppendMenuW(
+                    menu,
+                    active,
+                    13,
+                    if state.yarn {
+                        w!("收起毛线球(&Y)")
+                    } else {
+                        w!("抛毛线球(&Y)")
+                    },
+                );
                 AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
                 let modes = CreatePopupMenu();
                 if !modes.is_null() {
@@ -228,6 +240,7 @@ impl Tray {
                 10 => Some(Action::Stroke),
                 11 => Some(Action::Sleep),
                 12 => Some(Action::Roll),
+                13 => Some(Action::Yarn),
                 100..=103 => Some(Action::SetMode(Mode::ALL[(id - 100) as usize])),
                 _ => None,
             }

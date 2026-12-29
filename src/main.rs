@@ -4,6 +4,8 @@ mod desktop;
 mod drag;
 mod geometry;
 mod native;
+mod overlay;
+use overlay::Overlay;
 mod rig;
 mod screen;
 mod session;
@@ -30,6 +32,8 @@ struct Launch {
 }
 
 struct Companion {
+    overlay: Option<Entity<Overlay>>,
+    opening_overlay: bool,
     session: Option<session::Session>,
     rig: rig::Rig,
     state: Pet,
@@ -66,7 +70,7 @@ impl Companion {
             state.drop_at(x, 0., [0.; 2]);
         }
         let initial = (!launch.probe).then(|| screen.place(state.body));
-        let desktop = Desktop::new(window, !launch.raw, initial, settings);
+        let desktop = Desktop::new(window, !launch.raw, initial, settings, false);
         cx.spawn(async move |this, cx| {
             let mut delay = 16;
             loop {
@@ -83,6 +87,8 @@ impl Companion {
         let now = Instant::now();
         Self {
             session,
+            overlay: None,
+            opening_overlay: false,
             rig: rig::Rig::default(),
             state,
             last: now,
@@ -133,6 +139,7 @@ impl Companion {
         let mut dropped = false;
         for event in events {
             match event {
+                Event::Yarn => self.state.toggle_ball(),
                 Event::Tap => self.state.touch(false),
                 Event::Stroke => self.state.touch(true),
                 Event::Roll => self.state.roll(),
@@ -177,17 +184,53 @@ impl Companion {
             self.state.drop_at(x, y, [0.; 2]);
         }
         if !native.visible() {
+            if let Some(layer) = &self.overlay {
+                layer.read(cx).hide();
+            }
             return 200;
         }
         let local = cursor
             .filter(|&p| self.screen.contains(p))
             .map(|p| self.screen.local(p));
-        if !native.pressed() || native.dragging() {
+        let ball_held = self
+            .overlay
+            .as_ref()
+            .is_some_and(|layer| layer.read(cx).input(&mut self.state, self.screen));
+        if !ball_held && (!native.pressed() || native.dragging()) {
             self.state
                 .tick(if dropped { 0. } else { dt }, &settings, local);
         }
         self.rig.update(&self.state, dt.min(0.16));
-        native.update_menu(self.state.action == Action::Sleep);
+        native.update_menu(
+            self.state.action == Action::Sleep,
+            self.state.ball.is_some(),
+        );
+        if let Some(layer) = &self.overlay {
+            layer.update(cx, |overlay, cx| {
+                overlay.sync(&self.state, self.screen, settings, native.pass(), cx)
+            });
+        } else if !self.opening_overlay
+            && (self.state.ball.is_some()
+                || matches!(self.state.action, Action::Purr | Action::Sleep))
+        {
+            self.opening_overlay = true;
+            let at = self.screen.place(self.state.body);
+            let options = popup_options(cx);
+            let task = cx.open_window(options, move |window, cx| {
+                cx.new(|_| Overlay::new(window, at))
+            });
+            cx.spawn(async move |this, cx| {
+                let entity = task.await.ok().and_then(|h| h.entity(cx).ok());
+                let _ = this.update(cx, |view, _| {
+                    view.opening_overlay = false;
+                    view.overlay = entity;
+                    if view.overlay.is_none() {
+                        view.state.ball = None;
+                    }
+                });
+            })
+            .detach();
+        }
         if !native.pressed() {
             native.schedule(self.screen.place(self.state.body));
             settings.location = Some(self.screen.location(self.state.body.x));
@@ -203,6 +246,9 @@ impl Companion {
             self.next_save = now + Duration::from_secs(2);
         }
         cx.notify();
+        if self.state.ball.is_some() {
+            return 15;
+        }
         match self.state.action {
             Action::Sleep if self.state.elapsed > 1. => 200,
             Action::Sit | Action::Watch => 66,
@@ -247,21 +293,23 @@ impl Render for Companion {
         let scale = window.viewport_size().width.as_f32() / SIDE;
         self.desktop
             .sync_mask(&frame, window.scale_factor() * scale);
-        canvas(
-            |_, _, _| (),
-            move |_, _, window, _| {
-                for shape in &frame.parts {
-                    paint(window, shape, true, scale);
-                }
-                for shape in frame.parts.iter().chain(&frame.details) {
-                    paint(window, shape, false, scale);
-                }
-            },
-        )
-        .size_full()
+        art(frame, scale)
     }
 }
-
+fn art(frame: Frame, scale: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, _| {
+            for shape in &frame.parts {
+                paint(window, shape, true, scale);
+            }
+            for shape in frame.parts.iter().chain(&frame.details) {
+                paint(window, shape, false, scale);
+            }
+        },
+    )
+    .size_full()
+}
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let launch = Launch {
@@ -284,21 +332,31 @@ fn main() {
         Some(instance)
     };
     gpui_platform::application().run(move |cx: &mut App| {
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-        let bounds = Bounds::centered(None, size(px(SIDE), px(SIDE)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                kind: WindowKind::PopUp,
-                titlebar: None,
-                focus: false,
-                show: false,
-                is_resizable: false,
-                window_background: WindowBackgroundAppearance::Transparent,
-                ..Default::default()
-            },
-            move |window, cx| cx.new(|cx| Companion::new(window, launch, session, cx)),
-        )
+        let options = popup_options(cx);
+        cx.open_window(options, move |window, cx| {
+            let id = window.window_handle().window_id();
+            cx.on_window_closed(move |cx, closed| {
+                if id == closed {
+                    cx.quit();
+                }
+            })
+            .detach();
+            cx.new(|cx| Companion::new(window, launch, session, cx))
+        })
         .detach_and_log_err(cx);
     });
+}
+
+fn popup_options(cx: &mut App) -> WindowOptions {
+    let bounds = Bounds::centered(None, size(px(SIDE), px(SIDE)), cx);
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        kind: WindowKind::PopUp,
+        titlebar: None,
+        focus: false,
+        show: false,
+        is_resizable: false,
+        window_background: WindowBackgroundAppearance::Transparent,
+        ..Default::default()
+    }
 }

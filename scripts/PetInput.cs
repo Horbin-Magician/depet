@@ -88,6 +88,19 @@ public static class PetInput {
     [DllImport("user32")] public static extern short GetAsyncKeyState(int key);
     [DllImport("user32")] public static extern bool PostMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32")] static extern uint SendInput(uint count, ref MouseInput input, int size);
+    public static IntPtr Other(uint id, IntPtr pet, int minWidth, int maxWidth) {
+        IntPtr result=IntPtr.Zero;
+        EnumWindows(delegate(IntPtr h,IntPtr unused) {
+            uint pid; Rect r;
+            GetWindowThreadProcessId(h,out pid);
+            if (h==pet || pid!=id || !IsWindowVisible(h) || !GetWindowRect(h,out r)) return true;
+            int width=r.Right-r.Left;
+            if (width<minWidth || width>maxWidth) return true;
+            result=h;
+            return false;
+        },IntPtr.Zero);
+        return result;
+    }
     public static IntPtr Find(uint id) {
         IntPtr result = IntPtr.Zero;
         EnumWindows(delegate(IntPtr h, IntPtr unused) {

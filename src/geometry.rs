@@ -405,6 +405,94 @@ impl Mask {
     }
 }
 
+impl Frame {
+    pub fn yarn(angle: f32) -> Self {
+        let mut f = Self {
+            parts: Vec::new(),
+            details: Vec::new(),
+        };
+        f.part(0xfff8ea, oval(90., 90., 87., 87.));
+        f.detail(0xad315c, oval(90., 90., 80., 80.));
+        f.detail(0xf66471, oval(85., 82., 72., 71.));
+        for y in [-42., -18., 6., 30.] {
+            let d: f32 = y;
+            let extent = (66f32.powi(2) - d.powi(2)).sqrt();
+            let (l, h) = (90. - extent, 90. + extent);
+            let path = curve(
+                [l, 90. + y],
+                &[
+                    [[l + 14., 112. + y], [h - 14., 112. + y], [h, 90. + y]],
+                    [[h - 18., 101. + y], [l + 18., 101. + y], [l, 90. + y]],
+                ],
+            );
+            f.detail(0xb83155, path);
+        }
+        let mut sash = curve(
+            [39., 37.],
+            &[
+                [[66., 17.], [82., 9.], [111., 16.]],
+                [[145., 42.], [147., 124.], [112., 157.]],
+                [[98., 165.], [78., 164.], [62., 154.]],
+                [[87., 102.], [74., 70.], [39., 37.]],
+            ],
+        );
+        bend(&mut sash, [90., 90.], [90., 90.], [1., 1.], 0.84);
+        f.detail(0xe34870, sash);
+        for i in 0..3 {
+            let x = 55. + i as f32 * 21.;
+            let mut path = curve(
+                [x, 29.],
+                &[
+                    [[x + 46., 64.], [x + 40., 114.], [x + 16., 147.]],
+                    [[x + 25., 112.], [x + 31., 61.], [x, 29.]],
+                ],
+            );
+            bend(&mut path, [90., 90.], [90., 90.], [1., 1.], 0.84);
+            f.detail(0xffa495, path);
+        }
+        for s in &mut f.details {
+            bend(&mut s.points, [90., 90.], [90., 90.], [1., 1.], angle);
+        }
+        f
+    }
+
+    pub fn heart() -> Self {
+        let mut f = Self {
+            parts: Vec::new(),
+            details: Vec::new(),
+        };
+        let mut heart = curve(
+            [90., 51.],
+            &[
+                [[126., -6.], [202., 47.], [157., 103.]],
+                [[140., 124.], [105., 151.], [90., 160.]],
+                [[75., 151.], [40., 124.], [23., 103.]],
+                [[-22., 47.], [54., -6.], [90., 51.]],
+            ],
+        );
+        f.part(0xfff9ee, heart.clone());
+        bend(&mut heart, [90., 90.], [90., 90.], [0.86, 0.86], 0.);
+        f.detail(0xf45a80, heart);
+        f.detail(0xffc2ba, oval(52., 64., 10., 12.));
+        f
+    }
+
+    pub fn dream() -> Self {
+        let mut f = Self {
+            parts: Vec::new(),
+            details: Vec::new(),
+        };
+        for (x, y, k) in [(104., 24., 55.), (20., 98., 38.)] {
+            let [a, b, c, d] = [[x, y], [x + k, y], [x, y + k], [x + k, y + k]];
+            for (from, to) in [(a, b), (b, c), (c, d)] {
+                f.part(0xfff8ea, bone(from, to, 14.));
+                f.detail(0x494c83, bone(from, to, 9.));
+            }
+        }
+        f
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -32,6 +32,7 @@ use windows_sys::Win32::{
 
 const DRAG_TIMER: usize = 0xd301;
 const MOVE: u32 = WM_APP + 0x32;
+const OVERLAY: u32 = WM_APP + 0x34;
 const SUMMON: u32 = WM_APP + 0x33;
 
 #[derive(Clone, Copy)]
@@ -46,6 +47,7 @@ pub enum Event {
     Restore,
     Stroke,
     Roll,
+    Yarn,
     Sleep,
 }
 
@@ -53,7 +55,8 @@ pub struct Native {
     hwnd: HWND,
     drag: Cell<Option<Drag>>,
     pub golden: Cell<bool>,
-    tray: Tray,
+    tray: Option<Tray>,
+    overlay: Cell<Option<(bool, bool)>>,
     pub settings: Cell<Settings>,
     pub events: RefCell<Vec<Event>>,
     pending: Cell<Option<Placement>>,
@@ -64,12 +67,13 @@ pub struct Native {
 }
 
 impl Native {
-    pub fn install(hwnd: HWND, settings: Settings, probe: bool) -> Rc<Self> {
+    pub fn install(hwnd: HWND, settings: Settings, probe: bool, prop: bool) -> Rc<Self> {
         let state = Rc::new(Self {
             hwnd,
             drag: Cell::new(None),
             golden: Cell::new(true),
-            tray: Tray::new(hwnd),
+            tray: (!prop).then(|| Tray::new(hwnd)),
+            overlay: Cell::default(),
             settings: Cell::new(settings),
             events: RefCell::default(),
             pending: Cell::default(),
@@ -87,18 +91,24 @@ impl Native {
             }
             WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
         }
-        if !state.tray.register() {
+        if let Some(tray) = &state.tray
+            && !tray.register()
+        {
             state.restore_mode();
         }
-        if !probe {
-            state.update_menu(false);
+        if !probe && !prop {
+            state.update_menu(false, false);
             state.set_pass(state.settings.get().mode == Mode::Quiet);
         }
         state
     }
 
-    pub fn update_menu(&self, asleep: bool) {
-        self.tray.state.set(Some(tray::MenuState {
+    pub fn update_menu(&self, asleep: bool, yarn: bool) {
+        let Some(tray) = &self.tray else {
+            return;
+        };
+        tray.state.set(Some(tray::MenuState {
+            yarn,
             mode: self.settings.get().mode,
             asleep,
         }));
@@ -174,6 +184,18 @@ impl Native {
         unsafe { IsWindowVisible(self.hwnd) != 0 }
     }
 
+    pub fn pass(&self) -> bool {
+        unsafe { GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT != 0 }
+    }
+
+    pub fn overlay(&self, visible: bool, pass: bool) {
+        if self.overlay.replace(Some((visible, pass))) != Some((visible, pass)) {
+            unsafe {
+                PostMessageW(self.hwnd, OVERLAY, visible as usize, pass as isize);
+            }
+        }
+    }
+
     fn set_pass(&self, enabled: bool) {
         // Only add the layered flag for full pass-through. Restore the GPUI
         // composition style even if alpha initialization fails.
@@ -217,14 +239,18 @@ impl Native {
     }
 
     fn act(&self, action: Action) {
+        let Some(tray) = &self.tray else {
+            return;
+        };
         self.cancel();
         unsafe {
             match action {
+                Action::Yarn => self.emit(Event::Yarn),
                 Action::Stroke => self.emit(Event::Stroke),
                 Action::Sleep => self.emit(Event::Sleep),
                 Action::Roll => self.emit(Event::Roll),
                 Action::SetMode(mode) => {
-                    if mode == Mode::Quiet && !self.tray.ready() {
+                    if mode == Mode::Quiet && !tray.ready() {
                         return;
                     }
                     let mut settings = self.settings.get();
@@ -244,7 +270,9 @@ impl Native {
                     ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
                 }
                 Action::Exit => {
-                    self.tray.remove();
+                    if let Some(tray) = &self.tray {
+                        tray.remove();
+                    }
                     PostMessageW(self.hwnd, WM_CLOSE, 0, 0);
                 }
                 Action::Restore | Action::Recall | Action::ToggleVisibility => {
@@ -408,6 +436,15 @@ impl Native {
 
     fn handle(&self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         match msg {
+            OVERLAY if self.tray.is_none() => {
+                if wp == 0 || lp != 0 {
+                    self.cancel();
+                }
+                self.set_pass(lp != 0);
+                unsafe {
+                    ShowWindow(self.hwnd, if wp == 0 { SW_HIDE } else { SW_SHOWNOACTIVATE });
+                }
+            }
             SUMMON => self.act(Action::Recall),
             MOVE => {
                 if let Some(p) = self.pending.take() {
@@ -421,19 +458,23 @@ impl Native {
             WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => self.cancel(),
             WM_RBUTTONUP | WM_CONTEXTMENU => {
                 self.cancel();
-                if let Some(action) = self.tray.popup() {
+                if self.tray.is_none() {
+                    self.emit(Event::Yarn);
+                } else if let Some(action) = self.tray.as_ref().and_then(Tray::popup) {
                     self.act(action);
                 }
             }
             tray::CALLBACK => {
-                if let Some(action) = self.tray.callback(lp) {
+                if let Some(action) = self.tray.as_ref().and_then(|t| t.callback(lp)) {
                     self.act(action);
                 }
             }
-            _ if (msg == self.tray.taskbar_created && msg != 0)
+            _ if (self.tray.as_ref().is_some_and(|t| msg == t.taskbar_created) && msg != 0)
                 || (msg == WM_TIMER && wp == tray::RETRY_TIMER) =>
             {
-                if !self.tray.register() {
+                if let Some(tray) = &self.tray
+                    && !tray.register()
+                {
                     self.act(Action::Restore);
                 }
             }
@@ -462,8 +503,10 @@ impl Native {
                 } else if msg == windows_sys::Win32::UI::Controls::WM_MOUSELEAVE {
                     self.rubbing.set(None);
                 }
-                if msg == WM_DESTROY {
-                    self.tray.remove();
+                if msg == WM_DESTROY
+                    && let Some(tray) = &self.tray
+                {
+                    tray.remove();
                 }
                 if matches!(msg, WM_CANCELMODE | WM_CAPTURECHANGED | WM_DESTROY)
                     || (msg == WM_SHOWWINDOW && wp == 0)
