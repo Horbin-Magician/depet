@@ -91,3 +91,25 @@ fn turning_exposes_the_other_side_of_the_head() {
     assert!(eye_depth(0.) > 20.);
     assert!(eye_depth(PI) < -20.);
 }
+
+#[test]
+fn depth_occludes_eyes_and_transparency_survives_resize() {
+    let mut gpu = Renderer::software().expect("Windows WARP");
+    let mut buffer = SurfaceBuffer::default();
+    let mut m = Model::default();
+    let mut draw = |angle, side| {
+        m.kitten(&Rig::default(), angle);
+        let bgra = gpu.draw(&mut buffer, &m, side).unwrap();
+        assert_eq!(bgra.len(), (side * side * 4) as usize);
+        assert_eq!(bgra[3], 0);
+        assert_eq!(bgra[((side / 2 * side + side / 2) * 4 + 3) as usize], 255);
+        bgra.as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|[b, g, r, a]| *a > 200 && *r > 190 && *g > 90 && *b < 105)
+            .count()
+    };
+    assert!(draw(0.48, 180) > 70);
+    assert_eq!(draw(0.48 + PI, 360), 0);
+    assert!(draw(0.48, 225) > 100);
+}

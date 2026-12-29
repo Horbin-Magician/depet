@@ -1,6 +1,8 @@
 //! DePet's procedural 3D model. Y points up, +Z is the kitten's forward
 //! direction before the turn and camera transforms. The unit is a logical pixel.
+mod gpu;
 mod kitten;
+pub use gpu::{Renderer, SurfaceBuffer};
 mod mesh;
 use crate::rig::Rig;
 use bytemuck::{Pod, Zeroable};

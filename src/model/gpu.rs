@@ -1,0 +1,305 @@
+//! Direct3D 11 offscreen pipeline. A single device services all of a pet's
+//! surfaces. Read back one resolved BGRA image for GPUI and the native hit mask.
+use super::{Model, Params, mesh::Vertex};
+use windows::{
+    Win32::{
+        Foundation::{E_FAIL, E_INVALIDARG, HMODULE},
+        Graphics::{Direct3D::*, Direct3D11::*, Dxgi::Common::*},
+    },
+    core::{Error, Result, s},
+};
+
+const VERTEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pet.vs"));
+const PIXEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pet.ps"));
+const COLOR: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
+const DEPTH: DXGI_FORMAT = DXGI_FORMAT_D24_UNORM_S8_UINT;
+const MAX_VERTICES: usize = 32768;
+const MAX_INDICES: usize = MAX_VERTICES * 6;
+
+fn create<T>(make: impl FnOnce(*mut Option<T>) -> Result<()>) -> Result<T> {
+    let mut out = None;
+    make(&mut out)?;
+    out.ok_or_else(|| Error::from(E_FAIL))
+}
+
+struct Targets {
+    side: u32,
+    color: ID3D11Texture2D,
+    view: ID3D11RenderTargetView,
+    depth: ID3D11DepthStencilView,
+    resolved: Option<ID3D11Texture2D>,
+    staging: ID3D11Texture2D,
+}
+
+impl Targets {
+    fn new(device: &ID3D11Device, side: u32, samples: u32) -> Result<Self> {
+        let make = |format, bind: u32, n, read| {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: side,
+                Height: side,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: format,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: n,
+                    Quality: 0,
+                },
+                Usage: if read {
+                    D3D11_USAGE_STAGING
+                } else {
+                    D3D11_USAGE_DEFAULT
+                },
+                BindFlags: bind,
+                CPUAccessFlags: if read {
+                    D3D11_CPU_ACCESS_READ.0 as u32
+                } else {
+                    0
+                },
+                MiscFlags: 0,
+            };
+            create(|out| unsafe { device.CreateTexture2D(&desc, None, Some(out)) })
+        };
+        let color = make(COLOR, D3D11_BIND_RENDER_TARGET.0 as u32, samples, false)?;
+        let z = make(DEPTH, D3D11_BIND_DEPTH_STENCIL.0 as u32, samples, false)?;
+        let view = create(|out| unsafe { device.CreateRenderTargetView(&color, None, Some(out)) })?;
+        let depth = create(|out| unsafe { device.CreateDepthStencilView(&z, None, Some(out)) })?;
+        Ok(Self {
+            side,
+            color,
+            depth,
+            view,
+            resolved: (samples > 1)
+                .then(|| make(COLOR, 0, 1, false))
+                .transpose()?,
+            staging: make(COLOR, 0, 1, true)?,
+        })
+    }
+
+    fn read(&self, context: &ID3D11DeviceContext) -> Result<Vec<u8>> {
+        let side = self.side as usize;
+        let pitch = side * 4;
+        let mut bgra = vec![0u8; pitch * side];
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        // Staging rows may be padded. The mapped pointer is used only until
+        // Unmap, and no allocation or callback occurs during that interval.
+        unsafe {
+            if let Some(resolved) = &self.resolved {
+                context.ResolveSubresource(resolved, 0, &self.color, 0, COLOR);
+                context.CopyResource(&self.staging, resolved);
+            } else {
+                context.CopyResource(&self.staging, &self.color);
+            }
+            context.Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            for (y, row) in bgra.chunks_exact_mut(pitch).enumerate() {
+                let ptr = mapped.pData.cast::<u8>().add(y * mapped.RowPitch as usize);
+                std::ptr::copy_nonoverlapping(ptr, row.as_mut_ptr(), pitch);
+            }
+            context.Unmap(&self.staging, 0);
+        }
+        // MSAA resolved over transparent black gives premultiplied edge
+        // pixels. GPUI samples straight BGRA and applies alpha when blending.
+        for px in bgra.as_chunks_mut::<4>().0 {
+            let a = px[3] as u16;
+            if a != 0 && a < 255 {
+                for c in &mut px[..3] {
+                    *c = ((u16::from(*c) * 255 + a / 2) / a).min(255) as u8;
+                }
+            }
+        }
+        Ok(bgra)
+    }
+}
+
+struct Buffer {
+    data: ID3D11Buffer,
+    capacity: usize,
+}
+impl Buffer {
+    fn new(device: &ID3D11Device, kind: D3D11_BIND_FLAG, bytes: usize) -> Result<Self> {
+        let desc = D3D11_BUFFER_DESC {
+            ByteWidth: bytes as u32,
+            Usage: D3D11_USAGE_DYNAMIC,
+            BindFlags: kind.0 as u32,
+            CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+            ..Default::default()
+        };
+        let data = create(|out| unsafe { device.CreateBuffer(&desc, None, Some(out)) })?;
+        Ok(Self {
+            data,
+            capacity: bytes,
+        })
+    }
+    fn upload<T: bytemuck::Pod>(&self, context: &ID3D11DeviceContext, values: &[T]) -> Result<()> {
+        let bytes = bytemuck::cast_slice::<T, u8>(values);
+        if bytes.len() > self.capacity || bytes.is_empty() {
+            return Err(Error::from(E_INVALIDARG));
+        }
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        // WRITE_DISCARD supplies at least the ByteWidth used above. The
+        // exclusive upload lives entirely between the two D3D calls.
+        unsafe {
+            context.Map(&self.data, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), mapped.pData.cast(), bytes.len());
+            context.Unmap(&self.data, 0);
+        }
+        Ok(())
+    }
+}
+
+pub struct Renderer {
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    vertices: Buffer,
+    indices: Buffer,
+    scene: Buffer,
+    samples: u32,
+    software: bool,
+}
+
+#[derive(Default)]
+pub struct SurfaceBuffer(Option<Targets>);
+
+impl Renderer {
+    pub fn new() -> Result<Self> {
+        Self::open(false).or_else(|_| Self::open(true))
+    }
+    pub fn software() -> Result<Self> {
+        Self::open(true)
+    }
+    pub fn is_software(&self) -> bool {
+        self.software
+    }
+    pub fn samples(&self) -> u32 {
+        self.samples
+    }
+
+    fn open(software: bool) -> Result<Self> {
+        let driver = if software {
+            D3D_DRIVER_TYPE_WARP
+        } else {
+            D3D_DRIVER_TYPE_HARDWARE
+        };
+        let mut immediate = None;
+        // Each context is private to the renderer. COM keeps the shaders,
+        // vertex layout and rasterizer alive while they are bound.
+        unsafe {
+            let device = create(|out| {
+                D3D11CreateDevice(
+                    None,
+                    driver,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    Some(&[D3D_FEATURE_LEVEL_11_0]),
+                    D3D11_SDK_VERSION,
+                    Some(out),
+                    None,
+                    Some(&mut immediate),
+                )
+            })?;
+            let context = immediate.ok_or_else(|| Error::from(E_FAIL))?;
+            let vs = create(|out| device.CreateVertexShader(VERTEX, None, Some(out)))?;
+            let ps = create(|out| device.CreatePixelShader(PIXEL, None, Some(out)))?;
+            let element = |name, offset| D3D11_INPUT_ELEMENT_DESC {
+                SemanticName: name,
+                Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+                AlignedByteOffset: offset,
+                InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                ..Default::default()
+            };
+            let elements = [
+                element(s!("POSITION"), 0),
+                element(s!("NORMAL"), 16),
+                element(s!("TEXCOORD"), 32),
+            ];
+            let layout = create(|out| device.CreateInputLayout(&elements, VERTEX, Some(out)))?;
+            let desc = D3D11_RASTERIZER_DESC {
+                FillMode: D3D11_FILL_SOLID,
+                CullMode: D3D11_CULL_NONE,
+                DepthClipEnable: true.into(),
+                MultisampleEnable: true.into(),
+                ..Default::default()
+            };
+            let raster = create(|out| device.CreateRasterizerState(&desc, Some(out)))?;
+            let samples = [4, 2]
+                .into_iter()
+                .find(|&count| {
+                    [DEPTH, COLOR]
+                        .into_iter()
+                        .all(|f| device.CheckMultisampleQualityLevels(f, count).unwrap_or(0) > 0)
+                })
+                .unwrap_or(1);
+            let vertices = Buffer::new(
+                &device,
+                D3D11_BIND_VERTEX_BUFFER,
+                MAX_VERTICES * size_of::<Vertex>(),
+            )?;
+            let indices = Buffer::new(
+                &device,
+                D3D11_BIND_INDEX_BUFFER,
+                MAX_INDICES * size_of::<u32>(),
+            )?;
+            let scene = Buffer::new(&device, D3D11_BIND_CONSTANT_BUFFER, size_of::<Params>())?;
+            let constants = [Some(scene.data.clone())];
+            context.VSSetConstantBuffers(0, Some(&constants));
+            context.PSSetConstantBuffers(0, Some(&constants));
+            context.RSSetState(&raster);
+            context.IASetInputLayout(&layout);
+            context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            context.IASetVertexBuffers(
+                0,
+                1,
+                Some(&Some(vertices.data.clone())),
+                Some(&(size_of::<Vertex>() as u32)),
+                Some(&0),
+            );
+            context.IASetIndexBuffer(&indices.data, DXGI_FORMAT_R32_UINT, 0);
+            context.VSSetShader(&vs, None);
+            context.PSSetShader(&ps, None);
+            Ok(Self {
+                device,
+                context,
+                vertices,
+                indices,
+                scene,
+                samples,
+                software,
+            })
+        }
+    }
+
+    /// Returns straight-alpha BGRA, tightly packed and top row first.
+    pub fn draw(
+        &mut self,
+        buffer: &mut SurfaceBuffer,
+        model: &Model,
+        side: u32,
+    ) -> Result<Vec<u8>> {
+        if !(1..=4096).contains(&side) {
+            return Err(Error::from(E_INVALIDARG));
+        }
+        let ctx = &self.context;
+        self.vertices.upload(ctx, &model.mesh.vertices)?;
+        self.indices.upload(ctx, &model.mesh.indices)?;
+        self.scene
+            .upload(ctx, std::slice::from_ref(&model.params))?;
+        if buffer.0.as_ref().is_none_or(|t| t.side != side) {
+            buffer.0 = Some(Targets::new(&self.device, side, self.samples)?);
+        }
+        let target = buffer.0.as_ref().unwrap();
+        let viewport = D3D11_VIEWPORT {
+            Width: side as f32,
+            Height: side as f32,
+            MaxDepth: 1.,
+            ..Default::default()
+        };
+        unsafe {
+            ctx.RSSetViewports(Some(&[viewport]));
+            ctx.OMSetRenderTargets(Some(&[Some(target.view.clone())]), &target.depth);
+            ctx.ClearRenderTargetView(&target.view, &[0.; 4]);
+            ctx.ClearDepthStencilView(&target.depth, D3D11_CLEAR_DEPTH.0, 1., 0);
+            ctx.DrawIndexedInstanced(model.mesh.indices.len() as u32, 2, 0, 0, 0);
+            ctx.OMSetRenderTargets(None, None);
+        }
+        target.read(ctx)
+    }
+}

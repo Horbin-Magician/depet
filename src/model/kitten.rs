@@ -16,10 +16,11 @@ impl Model {
         let yaw = (-0.48 + 0.2 * r.head[0]) * (1. - w) + w * r.side * 1.39;
         let reach = r.bat * r.side;
         let rotation = Quat::from_rotation_x(0.34)
-            * Quat::from_rotation_y(yaw + orbit + 0.55 * reach)
+            * Quat::from_rotation_y(yaw * (1. - r.bat * 0.82) + orbit + 0.96 * reach)
             * Quat::from_rotation_z(-r.roll);
         let root = Joint::new(Vec3::ZERO, rotation);
-        let chest_y = 32. + rise - 10. * sleep - 4. * r.squat + 0.8 * breath - 1.5 * r.running;
+        let chest_y =
+            32. + rise + 3. * w - 10. * sleep - 4. * r.squat + 0.8 * breath - 1.5 * r.running;
         let chest = root
             .at(vec3(0., chest_y, -4. + 4. * w))
             .rotate(Quat::from_rotation_x(
@@ -44,7 +45,7 @@ impl Model {
         let neck = vec3(
             1.6 * r.head[0] + 2.4 * reach,
             78. + rise + 1.1 * breath
-                - 16. * w
+                - 14. * w
                 - 4. * r.running
                 - 42. * sleep
                 - 32. * stretch
@@ -75,7 +76,7 @@ impl Model {
             let twitch =
                 (1. - ((r.age.rem_euclid(5.6) - 3.4 + 0.09 * side).abs() * 6.).min(1.)) * 0.22;
             let fold = twitch + 0.24 * r.air + 0.55 * r.nap + 0.22 * r.held + 0.33 * r.running;
-            let ear = head.at(vec3(19.8 * side, 17., 0.)).rotate(
+            let ear = head.at(vec3(16.2 * side, 6., 1.)).rotate(
                 Quat::from_rotation_y(side * 0.16)
                     * Quat::from_rotation_z(-side * fold)
                     * Quat::from_rotation_x(-0.15 - 0.38 * r.running),
@@ -83,15 +84,7 @@ impl Model {
             self.mesh.ear(ear, side);
             let x = 15.6 * side;
             if open > 0.22 {
-                let joint = head
-                    .at(vec3(x, 0.6, 29.7))
-                    .rotate(Quat::from_rotation_y(0.39 * side));
-                self.mesh.oval(
-                    joint,
-                    vec3(8.7, 9.6 * open, 4.35 * open + 0.4),
-                    Surface::Eye,
-                    14,
-                );
+                self.mesh.eye(head, x, open);
             } else {
                 let points: [_; 13] = std::array::from_fn(|i| {
                     let a = i as f32 / 6. - 1.;
@@ -110,7 +103,7 @@ impl Model {
                         0.72 - t * 0.23,
                     )
                 });
-                self.mesh.stroke(head, &points, Surface::Mouth, 8);
+                self.mesh.stroke(head, &points, Surface::Smile, 8);
             }
         }
         if r.mew > 0.09 {
@@ -254,8 +247,8 @@ impl Model {
                 [
                     base,
                     vec3(40., -10., -34.),
-                    vec3(75. + wave * 11., 37., -22.),
-                    vec3(42. + wave * 15., 75. + 6. * wave, -37.),
+                    vec3(75. + wave * 11., 46., -22.),
+                    vec3(42. + wave * 15., 85. + 6. * wave, -37.),
                 ],
                 t,
             );
@@ -263,8 +256,8 @@ impl Model {
                 [
                     base,
                     vec3(0., 34., -54.),
-                    vec3(5., 88., -42. - 10. * r.running),
-                    vec3(8., 83. + 6. * wave, -63.),
+                    vec3(5., 88., -41. - 10. * r.running),
+                    vec3(8., 98. + 6. * wave, -57.),
                 ],
                 t,
             );
@@ -297,7 +290,7 @@ impl Model {
     }
 }
 
-fn face_point(x: f32, y: f32) -> Vec3 {
+pub(super) fn face_point(x: f32, y: f32) -> Vec3 {
     let u = x / (FACE.x * (1. - 0.12 * y / FACE.y));
     let v = y / FACE.y;
     vec3(x, y, FACE.z * (1. - u * u - v * v).max(0.).sqrt())

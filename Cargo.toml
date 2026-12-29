@@ -8,6 +8,7 @@ description = "DePet desktop companion for Windows 11"
 [build-dependencies]
 embed-resource = "3"
 resvg = { version = "0.49", default-features = false }
+windows = { version = "0.62", features = ["Win32_Graphics_Direct3D_Fxc"] }
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -18,6 +19,12 @@ gpui_platform = "=0.3.0"
 raw-window-handle = "0.6"
 bytemuck = { version = "1.25", features = ["derive"] }
 glam = "0.30"
+image = { version = "0.25", default-features = false, features = ["png"] }
+windows = { version = "0.62", features = [
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi_Common",
+] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
