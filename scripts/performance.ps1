@@ -104,7 +104,11 @@ function Measure-Scene([string]$name){
         first=$first; last=$last; render=$frames
     }
     $stats|ConvertTo-Json -Depth 5|Set-Content -LiteralPath "$dir/report.json" -Encoding utf8NoBOM
-    "PASS: $name CPU=$($stats.cpuPercent)% private peak=$($stats.privateMiB.Maximum)MiB GDI=$($stats.gdi.Minimum)..$($stats.gdi.Maximum) FPS=$($frames.Fps) P95=$($frames.P95Ms)ms"
+    "Measured $name CPU=$($stats.cpuPercent)% private peak=$($stats.privateMiB.Maximum)MiB GDI=$($stats.gdi.Minimum)..$($stats.gdi.Maximum) FPS=$($frames.Fps) P95=$($frames.P95Ms)ms"
+    if($stats.privateMiB.Maximum -ge 100 -or ($name -eq 'idle' -and $stats.cpuPercent -ge 1) -or
+       ($name -in 'motion','play' -and $frames.P95Ms -gt 20)){
+        Write-Warning "Performance target missed for $name. Inspect $dir/report.json."
+    }
 }
 try {
     foreach($name in $Scenario){Measure-Scene $name}
