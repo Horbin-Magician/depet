@@ -1,6 +1,8 @@
 //! Windows desktop companion prototype. No upstream assets.
 mod desktop;
+mod drag;
 mod geometry;
+mod native;
 
 use desktop::Desktop;
 use geometry::{Frame, RIM, SIDE, Shape};
@@ -10,7 +12,6 @@ use std::time::{Duration, Instant};
 struct Pet {
     desktop: Desktop,
     start: Instant,
-    golden: bool,
 }
 
 impl Pet {
@@ -29,7 +30,6 @@ impl Pet {
         Self {
             desktop: Desktop::new(window, clip),
             start: Instant::now(),
-            golden: true,
         }
     }
 }
@@ -52,8 +52,12 @@ fn paint(window: &mut Window, shape: &Shape, border: bool) {
 }
 
 impl Render for Pet {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let frame = Frame::sample(self.start.elapsed().as_secs_f32(), self.golden);
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let frame = Frame::sample(
+            self.start.elapsed().as_secs_f32(),
+            self.desktop.native.golden.get(),
+            self.desktop.native.dragging(),
+        );
         self.desktop.sync_mask(&frame, window.scale_factor());
         div()
             .size_full()
@@ -70,13 +74,6 @@ impl Render for Pet {
                     },
                 )
                 .size_full(),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.golden = !this.golden;
-                    cx.notify();
-                }),
             )
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.quit())
     }

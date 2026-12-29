@@ -1,5 +1,7 @@
 use crate::geometry::{Frame, Mask, SIDE};
+use crate::native::Native;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::rc::Rc;
 use windows_sys::Win32::{
     Foundation::{HWND, POINT},
     Graphics::Gdi::{CreatePolyPolygonRgn, DeleteObject, HRGN, SetWindowRgn, WINDING},
@@ -8,6 +10,7 @@ use windows_sys::Win32::{
 
 pub struct Desktop {
     hwnd: HWND,
+    pub native: Rc<Native>,
     clip: bool,
     mask: Option<Mask>,
 }
@@ -62,6 +65,7 @@ impl Desktop {
             );
         }
         Self {
+            native: Native::install(hwnd),
             hwnd,
             clip,
             mask: None,
@@ -104,7 +108,7 @@ mod tests {
         for scale in [1., 1.25, 1.5, 2.] {
             let mut tail = [false; 2];
             for (index, seconds) in [0.78, 2.35].into_iter().enumerate() {
-                let hrgn = region(&Mask::new(&Frame::sample(seconds, true), scale));
+                let hrgn = region(&Mask::new(&Frame::sample(seconds, true, false), scale));
                 assert!(!hrgn.is_null());
                 let hit = |x: f32, y: f32| unsafe {
                     PtInRegion(hrgn, (x * scale) as i32, (y * scale) as i32) != 0

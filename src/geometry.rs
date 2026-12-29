@@ -50,7 +50,7 @@ fn curve(start: Pt, segments: &[[Pt; 3]]) -> Contour {
 }
 
 impl Frame {
-    pub fn sample(seconds: f32, golden: bool) -> Self {
+    pub fn sample(seconds: f32, golden: bool, held: bool) -> Self {
         let breath = (seconds * 2.3).sin();
         let wave = (seconds * 2.).sin();
         let (tx, ty) = (148. + wave * 15., 85. + 9. * (seconds * 2. + 0.5).cos());
@@ -73,7 +73,14 @@ impl Frame {
         );
         part(INK, oval(82., 119., 35., 31. + breath));
         for x in [67., 97.] {
-            part(FUR, oval(x, 145., 11.5, 7.5));
+            part(
+                FUR,
+                if held {
+                    oval(x, 152., 9., 15.)
+                } else {
+                    oval(x, 145., 11.5, 7.5)
+                },
+            );
         }
         part(
             FUR,
@@ -125,7 +132,15 @@ impl Frame {
                 oval(x, 77. + y, 11., 13. * open),
             );
             if open > 0.3 {
-                detail(0x10101a, oval(x - side * 1.5, 77. + y, 5.3, 10. * open));
+                detail(
+                    0x10101a,
+                    oval(
+                        x - side * 1.5,
+                        77. + y,
+                        if held { 7.8 } else { 5.3 },
+                        10. * open,
+                    ),
+                );
                 detail(
                     0xfffdf5,
                     oval(x - side * 1.5 - 2., 77. + y - 5. * open, 2., 2. * open),
@@ -133,7 +148,15 @@ impl Frame {
             }
             detail(LIGHT, oval(82. + side * 36., 91. + y, 4., 1.7));
             for offset in [-2.5, 2.5] {
-                detail(LIGHT, oval(82. + side * 15. + offset, 149., 1., 2.1));
+                detail(
+                    LIGHT,
+                    oval(
+                        82. + side * 15. + offset,
+                        if held { 161. } else { 149. },
+                        1.,
+                        2.1,
+                    ),
+                );
             }
         }
         detail(
@@ -190,7 +213,7 @@ mod tests {
     #[test]
     fn all_parts_wind_clockwise_and_fit() {
         for i in 0..160 {
-            let frame = Frame::sample(i as f32 / 30., true);
+            let frame = Frame::sample(i as f32 / 30., true, i % 2 == 0);
             for shape in &frame.parts {
                 let points = &shape.points;
                 let area = points
@@ -215,9 +238,9 @@ mod tests {
 
     #[test]
     fn only_silhouette_changes_invalidate_the_region() {
-        let a = Mask::new(&Frame::sample(0., true), 1.);
-        assert!(a == Mask::new(&Frame::sample(0., false), 1.));
-        assert!(a != Mask::new(&Frame::sample(1., true), 1.));
-        assert!(a != Mask::new(&Frame::sample(0., true), 1.5));
+        let a = Mask::new(&Frame::sample(0., true, false), 1.);
+        assert!(a == Mask::new(&Frame::sample(0., false, false), 1.));
+        assert!(a != Mask::new(&Frame::sample(1., true, false), 1.));
+        assert!(a != Mask::new(&Frame::sample(0., true, false), 1.5));
     }
 }
