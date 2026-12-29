@@ -1,11 +1,13 @@
 # No synthetic input. Run on an unlocked desktop with the center unobstructed.
 param(
     [ValidateSet('debug','release')] [string]$Profile = 'debug',
-    [ValidateRange(4,3600)] [int]$Seconds = 4
+    [ValidateRange(4,3600)] [int]$Seconds = 4,
+    [string]$Executable
 )
 $ErrorActionPreference = 'Stop'
 if (!('PetInput' -as [type])) { Add-Type -Path "$PSScriptRoot/PetInput.cs" }
-$exe = (Resolve-Path "$PSScriptRoot/../target/$Profile/depet.exe").Path
+if (!$Executable){ $Executable="$PSScriptRoot/../target/$Profile/depet.exe" }
+$exe = (Resolve-Path -LiteralPath $Executable).Path
 
 function Test-Window([string]$Mode) {
     $before = [PetInput]::GetForegroundWindow()

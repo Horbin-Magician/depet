@@ -1,5 +1,6 @@
 # Explicit desktop test. Moves the pointer and clicks only on owned test windows.
-param([switch]$AllowMouse,[switch]$Live, [ValidateSet("debug","release")] [string]$Profile = "debug")
+param([switch]$AllowMouse,[switch]$Live, [ValidateSet("debug","release")] [string]$Profile = "debug",
+    [string]$Executable,[ValidateRange(1,20)][int]$Cycles=1)
 $ErrorActionPreference = 'Stop'
 if (!$AllowMouse) { throw 'Use -AllowMouse on an unlocked, idle Windows desktop.' }
 Add-Type -AssemblyName System.Windows.Forms
@@ -113,7 +114,8 @@ function Invoke-Menu([int]$index, [switch]$FromTray) {
     Wait-Desktop 250
     Assert-Pet ([PetInput]::MenuWindow($proc.Id) -eq 0) 'menu closed'
 }
-$exe = (Resolve-Path "$PSScriptRoot/../target/$Profile/depet.exe").Path
+if (!$Executable){ $Executable="$PSScriptRoot/../target/$Profile/depet.exe" }
+$exe = (Resolve-Path -LiteralPath $Executable).Path
 foreach ($key in 1,2,4,16,17,18) {
     Assert-Pet ([PetInput]::GetAsyncKeyState($key) -ge 0) 'release mouse buttons and modifier keys'
 }
