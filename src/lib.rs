@@ -5,3 +5,4 @@ pub mod model;
 pub mod physics;
 mod pose;
 pub mod rig;
+pub mod timer;
