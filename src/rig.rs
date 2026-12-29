@@ -11,7 +11,7 @@ pub const DEFAULT_HEADING: f32 = -2.3;
 /// Cat Cursor's initial 72% character size, independent of Windows DPI.
 pub const DEFAULT_SCALE: f32 = 0.72;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rig {
     pub(crate) pose: Pose,
     pub(crate) heading: f32,
@@ -23,6 +23,8 @@ pub struct Rig {
     pub(crate) action: Action,
     pub(crate) elapsed: f32,
     pub(crate) quiet: bool,
+    pub(crate) peek: f32,
+    pub notice: Option<crate::timer::Notice>,
     phase: f32,
     resting: f32,
     speed: f32,
@@ -57,6 +59,8 @@ impl Rig {
             blink: false,
             twitch: false,
             gaze: [0.; 2],
+            zone: Default::default(),
+            sway: 0.,
         };
         Self {
             pose: motion.target(),
@@ -69,6 +73,12 @@ impl Rig {
             action,
             elapsed: t,
             quiet: false,
+            peek: if action == Action::Peek {
+                cos(heading).signum() * smooth(t / 0.86) * (1. - smooth((t - 2.36) / 0.94))
+            } else {
+                0.
+            },
+            notice: None,
             phase: motion.phase,
             resting: 0.,
             speed: 0.,
@@ -82,10 +92,10 @@ impl Rig {
         self.heading + self.spin
     }
     fn spin(action: Action, t: f32) -> f32 {
-        if action == Action::Purr {
-            smooth(t / 2.) * 2. * PI
-        } else {
-            0.
+        match action {
+            Action::Purr => smooth(t / 2.) * TAU,
+            Action::Chase => smooth(t / 2.75) * TAU * 2.,
+            _ => 0.,
         }
     }
     pub fn probe(&mut self, dt: f32, golden: bool, held: bool) {
@@ -128,6 +138,7 @@ impl Rig {
             0.
         };
         let action = match pet.action {
+            _ if pet.at_exit() => Air,
             Sit if self.resting < 6. => Watch,
             other => other,
         };
@@ -135,15 +146,23 @@ impl Rig {
         let t = pet.elapsed;
         self.elapsed = t;
         self.spin = Self::spin(action, t);
+        self.peek = if action == Peek {
+            pet.direction * smooth(t / 0.86) * (1. - smooth((t - 2.36) / 0.94))
+        } else {
+            0.
+        };
         let target = match action {
-            Walk | Run | Bat => {
+            Peek if pet.direction > 0. => -0.65,
+            Peek => -PI + 0.65,
+            Drape => -1.38,
+            Walk | Run | Bat | Stalk | Reach | Nuzzle | Pounce => {
                 if pet.direction < 0. {
                     -PI
                 } else {
                     0.
                 }
             }
-            Purr | Held | Roll => self.heading,
+            Purr | Held | Roll | Chase => self.heading,
             _ if self.resting < 0.35 && matches!(action, Watch | Sit) => self.heading,
             _ if cos(self.heading) <= 0. => -2.35,
             _ => -0.8,
@@ -169,6 +188,7 @@ impl Rig {
         let gait = match action {
             Run => (unit / 120.).clamp(2., 3.4),
             Air => 2.6,
+            Chase => 3.4,
             _ => (unit / 55.).clamp(1.1, 2.6),
         };
         self.phase = (self.phase + gait * dt).fract();
@@ -191,6 +211,8 @@ impl Rig {
             blink: self.blink < 0.,
             twitch: self.twitch < 0.,
             gaze: pet.gaze,
+            zone: pet.zone,
+            sway: pet.sway,
         };
         self.eyes = motion.eyes();
         self.pose.advance(&mut self.velocity, motion, dt);

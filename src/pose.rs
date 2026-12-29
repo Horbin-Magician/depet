@@ -1,6 +1,6 @@
 //! Midnight's joint targets and damped motion, adapted from the supplied
 //! Cat Cursor Windows Pose.cs. Coordinates are forward, left, up.
-use crate::behavior::Action;
+use crate::{behavior::Action, interaction::Zone};
 use glam::{Vec3, vec3};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -26,7 +26,7 @@ pub(crate) fn wrap(a: f32) -> f32 {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Pose {
     pub hip: Vec3,
     pub chest: Vec3,
@@ -68,6 +68,8 @@ pub(crate) struct Motion {
     pub blink: bool,
     pub twitch: bool,
     pub gaze: [f32; 2],
+    pub zone: Zone,
+    pub sway: f32,
 }
 
 #[repr(u8)]
@@ -92,7 +94,12 @@ impl Motion {
         use Action::*;
         match self.action {
             Sleep if self.elapsed > 0.8 => Eyes::Closed,
-            Purr | Meow => Eyes::Happy,
+            Purr | Meow | Nuzzle | Knead => Eyes::Happy,
+            Hello if (0.28..1.14).contains(&self.elapsed) => Eyes::Happy,
+            Flinch if self.elapsed < 0.2 => Eyes::Closed,
+            Lick | Wash | Belly => Eyes::Happy,
+            Yawn if (0.35..1.4).contains(&self.elapsed) => Eyes::Closed,
+            Doze if (0.7..2.05).contains(&self.elapsed) => Eyes::Closed,
             Wake if self.elapsed < 0.55 => Eyes::Closed,
             Stretch if self.elapsed > 0.35 && self.elapsed < 0.95 => Eyes::Closed,
             _ => Eyes::Open,
@@ -112,6 +119,8 @@ impl Motion {
             blink,
             twitch,
             gaze,
+            zone,
+            sway,
         } = self;
         let mut p = Pose::rest();
         match action {
@@ -128,9 +137,177 @@ impl Motion {
                 p.run(phase);
                 if action == Air {
                     p.head.z += 4.;
+                    p.roll_y = 0.29 * sway * cos(heading);
+                    p.ear_back += 0.43 * sway.abs();
                 }
             }
             Sit => p.sit(time),
+            Hello => {
+                p.sit(time);
+                let up = smooth(t / 0.30) * (1. - smooth((t - 1.01) / 0.37));
+                let side = if cos(heading) < 0. { 1. } else { -1. };
+                let paw = if side > 0. { &mut p.fl } else { &mut p.fr };
+                *paw += vec3(15., side * (12. + 5. * sin(t * 13.)), 36.) * up;
+                p.head_roll = side * 0.24 * up;
+                p.head_yaw = side * 0.50;
+                p.head_pitch += 0.13 * sin(t * 9.) * up;
+                p.tail_side *= side;
+                p.tail_side_curl *= side;
+                p.tail_wave = 0.2;
+            }
+            Knead => {
+                p.sit(time);
+                let tap = sin(t * 10.);
+                p.chest = vec3(8., 1.5 * tap, 28. + tap.abs());
+                p.head = vec3(21., 1.8 * tap, 45. + 2. * tap.abs());
+                p.head_yaw = wrap(-FRAC_PI_2 - heading).clamp(-0.50, 0.50);
+                p.head_pitch = -0.07;
+                p.fl = vec3(26. + 3. * tap, 8., 5. + 9. * tap.max(0.));
+                p.fr = vec3(26. - 3. * tap, -8., 5. + 9. * (-tap).max(0.));
+                p.tail_wave = 0.14;
+            }
+            Drape => {
+                p.loaf(time);
+                p.head = vec3(18., 0., 30. + sin(time * 1.4));
+                p.head_pitch = -0.17;
+                p.head_roll = 0.13 * sin(time * 1.7);
+                p.fl = vec3(24. + 1.8 * sin(time * 2.3), 8., -9.);
+                p.fr = vec3(23., -8., -12. + 2.5 * sin(time * 2.));
+                p.tail_side_curl = 0.12;
+                p.tail_side = 0.25;
+                p.tail_wave = 0.25;
+            }
+            Peek => {
+                p.head_roll = 0.30 * sin(t * 3.6);
+                p.head.y += 4. * sin(t * 3.6);
+                p.head_pitch = 0.20;
+                p.head.x += 5.;
+                p.head.z -= 7.;
+                p.tail_up = 0.4;
+            }
+            Lick | Wash => p.groom(t, time, action == Wash, cos(heading) <= 0.),
+            Loaf => {
+                p.loaf(time);
+                p.head = vec3(15., 0., 36. + sin(time * 1.6) * 0.7);
+                p.fl = vec3(8., 4., 6.);
+                p.fr = vec3(8., -4., 6.);
+                p.head_roll = 0.;
+                p.eye_open = 0.72;
+            }
+            Belly => p.belly(t, time),
+            Yawn => {
+                p.sit(time);
+                let open = smooth(t / 0.70) * (1. - smooth((t - 1.05) / 0.50));
+                p.mouth = open;
+                p.head_pitch += 0.64 * open;
+                p.head.z += 4. * open;
+                p.ear_back = 0.6 * open;
+                p.chest.z += 2. * open;
+            }
+            Doze => {
+                p.sit(time);
+                let nod = smooth(t / 1.85) * (1. - smooth((t - 1.96) / 0.20));
+                let jolt = smooth((t - 1.96) / 0.16) * (1. - smooth((t - 2.12) / 0.48));
+                p.eye_open = 1. - smooth(t / 0.9) + smooth((t - 1.95) / 0.15);
+                p.head_pitch -= 0.8 * nod;
+                p.head.x += 7. * nod;
+                p.head.z += 3. * jolt - 14. * nod;
+                p.head_roll += nod * 0.19;
+                p.ear_back = 0.5 * nod;
+            }
+            Tilt => {
+                let side = if cos(heading) <= 0. { 1. } else { -1. };
+                p.head_roll = side * (0.42 - smooth((t - 1.1) / 0.35) * 0.58);
+                p.head.y += p.head_roll * 6.;
+                p.head.x += 3.;
+                p.head_pitch = 0.14;
+                p.ear_back = 0.35 * sin(t * 12.).max(0.);
+                p.tail_side = 0.38 * sin(time * 3.);
+            }
+            Chase => {
+                p.walk(phase);
+                p.head_yaw = 1.06;
+                p.head_roll = 0.27;
+                p.head_pitch = -0.22;
+                p.head = vec3(16., 11., 47.);
+                p.chest.y += 5.;
+                p.hip.y -= 3.;
+                p.tail_up = 0.52;
+                p.tail_curl = -0.08;
+                p.tail_side = 0.95;
+                p.tail_side_curl = 0.33;
+                p.tail_wave = 0.16;
+            }
+            Pounce => {
+                let crouch = smooth(t / 0.23) * (1. - smooth((t - 0.51) / 0.13));
+                let spring = sin(PI * ((t - 0.55) / 0.52).clamp(0., 1.));
+                p.hip.y = 4. * sin(t * 31.) * crouch;
+                p.hip.z -= 6. * crouch;
+                p.chest.z += 6. * spring - 13. * crouch;
+                p.head.z += 6. * spring - 21. * crouch;
+                p.head_pitch = 0.5 * spring;
+                p.ear_back = 0.44 * crouch;
+                p.lift = spring * 16.;
+                let reach = vec3(29., 0., 25.) * spring;
+                p.fl += reach;
+                p.fr += reach;
+                p.tail_up += 0.3 * crouch - 0.85 * spring;
+                p.tail_curl = 0.08;
+                p.tail_side = sin(time * 10.) * 0.38;
+            }
+            Startle => {
+                let k = 1. - smooth((t - 0.27) / 0.5);
+                p.chest.z += 8. * k;
+                p.hip.z += 4. * k;
+                p.head.x -= 4. * k;
+                p.ear_back = k;
+                p.tail_up = 1.62;
+                p.tail_curl = 0.;
+                p.tail_side = 0.5 * sin(t * 18.);
+                p.squash = 0.045 * k;
+            }
+            Flinch => {
+                let k = 1. - smooth((t - 0.16) / 0.54);
+                p.head += vec3(-9., 0., 2.) * k;
+                p.ear_back = 0.9 * k;
+                p.chest.x -= 5. * k;
+                p.tail_up += 0.5 * k;
+            }
+            Nuzzle => {
+                let k = sin(PI * (t / 1.9).min(1.));
+                p.head += vec3(11., 5. * sin(t * 5.), -4.) * k;
+                p.chest.x += 5. * k;
+                p.head_roll = 0.45 * sin(t * 5.) * k;
+                p.tail_up += 0.6 * k;
+                p.tail_curl -= 0.08 * k;
+            }
+            Stalk => {
+                p.chest.z = 18.;
+                p.hip.z = 25.;
+                p.hip.y = sin(time * 18.) * 3.;
+                p.head = vec3(27., 0., 36.);
+                p.ear_back = 0.32;
+                p.tail_side = sin(time * 8.) * 0.47;
+                p.tail_up = 0.55;
+                p.head_pitch = 0.2 - gaze[1] * 0.5;
+                p.head_yaw = 0.28 * gaze[0];
+            }
+            Reach => {
+                p.sit(time);
+                let k = 0.5 + 0.5 * sin(t * 6.);
+                let high = (-gaze[1]).max(0.);
+                p.chest += vec3(3., 0., high * 6.);
+                p.head += vec3(3., 0., high * 5.);
+                p.head_pitch = 0.22 - gaze[1] * 0.6;
+                p.head_yaw = 0.28 * gaze[0];
+                let side = if cos(heading) <= 0. { 1. } else { -1. };
+                let paw = vec3(32. + 10. * k, 10. * side, 31. + k * 9. + high * 22.);
+                if side > 0. {
+                    p.fl = paw;
+                } else {
+                    p.fr = paw;
+                }
+            }
             Sleep if t < 0.45 => p.sit(time),
             Sleep => p.loaf(time),
             Wake if t < 0.12 => p.loaf(time),
@@ -146,8 +323,13 @@ impl Motion {
                 p.hip = vec3(-13., 0., 35.);
                 p.chest = vec3(15., 0., 24.);
                 p.head = vec3(25., 0., 41.);
-                p.fl = vec3(32., 5., 7.);
-                p.fr = vec3(32., -5., 7.);
+                let lag = -sway * cos(heading) * 12.;
+                p.fl = vec3(32. + lag, 5., 7.);
+                p.fr = vec3(32. + lag, -5., 7.);
+                p.hl.x += lag;
+                p.hr.x += lag;
+                p.head_roll += sway * 0.2;
+                p.tail_side += sway * 0.5;
             }
             Roll => {
                 p.hip = vec3(-6., 0., 21.);
@@ -218,8 +400,12 @@ impl Motion {
             _ => {}
         }
         let look = wrap(-FRAC_PI_2 - heading);
+        if matches!(action, Meow | Purr) {
+            let k = smooth(t / 0.12) * (1. - smooth((t - 0.55) / 0.48));
+            p.react(zone, k, t, cos(heading) <= 0.);
+        }
         match action {
-            Sit | Sleep => {
+            Sit | Sleep | Loaf | Doze | Yawn => {
                 p.head_yaw = look.clamp(-0.5, 0.5);
                 let side = if cos(heading) <= 0. { 1. } else { -1. };
                 p.tail_side *= side;
@@ -244,12 +430,12 @@ impl Motion {
             p.head.y += bend * 3.;
             p.hip.y -= bend * 2.;
         }
-        if matches!(action, Watch | Sit) {
+        if matches!(action, Watch | Sit | Tilt | Loaf | Drape | Peek) {
             // Aim the head frame. The shader keeps both eyes fixed to its surface.
             p.head_yaw += gaze[0] * 0.38;
             p.head_pitch -= gaze[1] * 0.25;
         }
-        if matches!(action, Watch | Sit | Walk) {
+        if matches!(action, Watch | Sit | Walk | Tilt | Loaf | Drape | Peek) {
             if blink {
                 p.eye_open = 0.;
             }
@@ -262,6 +448,47 @@ impl Motion {
 }
 
 impl Pose {
+    fn react(&mut self, zone: Zone, k: f32, t: f32, left: bool) {
+        let side = if left { 1. } else { -1. };
+        match zone {
+            Zone::Head => self.head_roll = side * 0.19 * k,
+            Zone::Chin => {
+                self.head_pitch += 0.55 * k;
+                self.head.z += 5. * k;
+            }
+            Zone::Ear => {
+                self.ear_back += 0.65 * k * (0.5 + 0.5 * sin(26. * t));
+                self.head_roll = -0.46 * side * k;
+            }
+            Zone::Nose => {
+                self.head.x -= 9. * k;
+                self.head_pitch -= 0.45 * k;
+                self.ear_back += 0.45 * k;
+            }
+            Zone::Back => {
+                self.hip.z += 6. * k;
+                self.chest.z += 5. * k;
+                self.head.z -= 6. * k;
+                self.tail_up += 0.47 * k;
+            }
+            Zone::Belly => {
+                self.roll_x = side * 0.55 * k;
+                self.head_roll = -0.33 * side * k;
+                self.fl += vec3(10., 0., 9.) * k;
+                self.fr += vec3(10., 0., 9.) * k;
+            }
+            Zone::Paw => {
+                let paw = if left { &mut self.fl } else { &mut self.fr };
+                *paw += vec3(18., 4. * side, 25.) * k;
+            }
+            Zone::Tail => {
+                self.head_yaw += 1.10 * side * k;
+                self.head_pitch -= 0.45 * k;
+                self.tail_side += k * sin(t * 15.);
+            }
+        }
+    }
+
     fn rest() -> Self {
         Self {
             hip: vec3(-17., 0., 33.),
@@ -281,6 +508,53 @@ impl Pose {
             tail_wave: 0.1,
             ..Self::default()
         }
+    }
+
+    // Lift the nearer paw to the mouth, then sweep it from the ear
+    // across the cheek. Both movements share the same seated base.
+    fn groom(&mut self, t: f32, time: f32, wash: bool, left: bool) {
+        self.sit(time);
+        let sign = if left { 1. } else { -1. };
+        let cycle = 0.5 - 0.5 * cos(t * TAU * if wash { 1.25 } else { 1.65 });
+        self.head = vec3(14., 2.5 * sign, 54. - cycle * 4.);
+        self.head_pitch = -0.08 - 0.22 * cycle;
+        self.head_yaw = sign * 0.43;
+        self.head_roll = sign * (0.08 + 0.18 * cycle);
+        self.ear_back = if wash { 0.64 * cycle } else { 0.18 };
+        let paw = if wash {
+            vec3(
+                33. - 14. * cycle,
+                sign * (13. + 11. * cycle),
+                38. + 23. * cycle,
+            )
+        } else {
+            self.mouth = cycle * 0.75;
+            vec3(35., sign * 5., 38. + 2. * cycle)
+        };
+        if left { self.fl = paw } else { self.fr = paw }
+    }
+
+    fn belly(&mut self, t: f32, time: f32) {
+        let ease = smooth(t / 0.86) * (1. - smooth((t - 3.1) / 0.86));
+        self.hip = vec3(-16., 0., 26.);
+        self.chest = vec3(10., 0., 26.);
+        self.head = vec3(31., 0., 26. + 14. * (1. - ease));
+        self.head_pitch = -0.16;
+        self.head_roll = sin(time * 3.) * 0.21;
+        self.tail_base = vec3(-10., 0., 0.);
+        self.tail_up = 0.04;
+        self.tail_curl = 0.;
+        self.tail_side = 0.4;
+        self.tail_side_curl = 0.27;
+        self.ear_back = ease * 0.94;
+        self.roll_x = (PI + sin(t * 4.8) * 0.33) * ease;
+        self.lift = -3. * ease;
+        self.tuck = 0.55 * ease;
+        let kick = sin(time * 6.) * 4. * ease;
+        self.fl += vec3(-8. * ease, 0., kick);
+        self.fr += vec3(-8. * ease, 0., -kick);
+        self.hl.x += 8. * ease;
+        self.hr.x += 8. * ease;
     }
 
     fn walk(&mut self, phase: f32) {
@@ -385,8 +659,8 @@ impl Pose {
         use Action::*;
         let rate = match motion.action {
             Bat => 46.,
-            Walk | Run | Held | Roll => 34.,
-            Sit | Sleep => 11.,
+            Walk | Run | Held | Roll | Chase | Pounce | Startle => 34.,
+            Sit | Sleep | Loaf | Doze => 11.,
             _ => 19.,
         };
         if motion.action != Roll && self.roll_y.abs() > PI {

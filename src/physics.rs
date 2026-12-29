@@ -3,7 +3,7 @@
 /// Midnight's body and curled tail at the default 72% projection.
 pub const PET_MARGIN: f32 = 64.;
 pub const STEP: f32 = 1. / 120.;
-const GRAVITY: f32 = 1800.;
+pub(crate) const GRAVITY: f32 = 1800.;
 const MAX_SPEED: f32 = 1400.;
 
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -1,9 +1,14 @@
 //! Deterministic pet simulation. No OS time or handles; tests advance it directly.
 use crate::{
     config::{Mode, Settings},
+    interaction::{Pointer, Zone},
     physics::{Body, PET_MARGIN, STEP, World},
+    routine::{self, Routines, Sequence},
 };
 use rand::{Rng, SeedableRng, rngs::SmallRng};
+
+mod explore;
+pub use explore::Ledge;
 
 pub(crate) const WALK_SPEED: f32 = 91.;
 pub(crate) const RUN_SPEED: f32 = 255.;
@@ -24,6 +29,24 @@ pub enum Action {
     Meow,
     Roll,
     Bat,
+    Lick,
+    Wash,
+    Loaf,
+    Belly,
+    Yawn,
+    Doze,
+    Tilt,
+    Chase,
+    Pounce,
+    Startle,
+    Nuzzle,
+    Reach,
+    Flinch,
+    Stalk,
+    Drape,
+    Peek,
+    Hello,
+    Knead,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sound {
@@ -39,7 +62,12 @@ pub struct Pet {
     pub age: f32,
     pub direction: f32,
     pub gaze: [f32; 2],
+    pub zone: Zone,
+    pub sway: f32,
+    pub pointer: Pointer,
     pub ball: Option<Body>,
+    ball_held: bool,
+    interest: f32,
     pub spin: f32,
     pub sound: Option<Sound>,
     pub energy: f32,
@@ -58,6 +86,12 @@ pub struct Pet {
     strokes: u8,
     greeting: bool,
     forced_sleep: bool,
+    startled: bool,
+    bedtime: bool,
+    routines: Routines,
+    travel: explore::Travel,
+    detour: f32,
+    focused: bool,
 }
 
 impl Pet {
@@ -74,7 +108,12 @@ impl Pet {
             age: 0.,
             direction: 1.,
             gaze: [0.; 2],
+            zone: Zone::Head,
+            pointer: Pointer::default(),
+            sway: 0.,
             ball: None,
+            ball_held: false,
+            interest: 0.,
             spin: 0.,
             sound: None,
             energy: 0.92,
@@ -92,10 +131,18 @@ impl Pet {
             strokes: 0,
             greeting: mode == Mode::Free,
             forced_sleep: false,
+            startled: false,
+            bedtime: false,
+            routines: Routines::default(),
+            travel: explore::Travel::default(),
+            detour: 0.,
+            focused: false,
         }
     }
 
     pub fn resize(&mut self, world: World, x: f32) {
+        self.leave_ledge();
+        self.stop_crossing();
         self.body.x = x;
         self.body.confine(world, PET_MARGIN, 134.);
         self.goal = world.limit(
@@ -122,9 +169,31 @@ impl Pet {
     }
 
     fn start(&mut self, action: Action, duration: f32) {
+        self.routines.clear();
+        if !matches!(action, Action::Air | Action::Land | Action::Watch) {
+            self.greeting = false;
+        }
+        if !matches!(action, Action::Walk | Action::Run) {
+            self.travel.cross = None;
+            self.travel.peek = false;
+        }
+        self.beat((action, duration));
+    }
+
+    fn routine(&mut self, steps: Sequence) {
+        let first = self.routines.begin(steps);
+        self.beat(first);
+    }
+
+    fn beat(&mut self, (action, duration): (Action, f32)) {
         self.action = action;
         self.elapsed = 0.;
         self.timer = duration;
+    }
+
+    fn reset_idle(&mut self) {
+        self.idle = 0.;
+        self.bedtime = false;
     }
 
     fn rest(&mut self) {
@@ -137,7 +206,12 @@ impl Pet {
             return;
         }
         self.mode = mode;
-        self.idle = 0.;
+        self.detour = 0.;
+        self.leave_ledge();
+        self.stop_crossing();
+        self.pointer = Pointer::default();
+        self.reset_idle();
+        self.startled = false;
         self.forced_sleep = false;
         self.greeting = false;
         self.resume = 0.;
@@ -161,7 +235,9 @@ impl Pet {
     }
 
     pub fn hold(&mut self) {
+        self.detour = 0.;
         if self.action != Action::Held {
+            self.travel.clear();
             self.greeting = false;
             self.forced_sleep = false;
             self.start(Action::Held, 0.);
@@ -169,12 +245,15 @@ impl Pet {
     }
 
     pub fn drop_at(&mut self, x: f32, y: f32, velocity: [f32; 2]) {
+        self.detour = 0.;
+        self.travel.clear();
         self.body = Body::new(x, y);
         self.body.confine(self.world, PET_MARGIN, 134.);
         self.body.launch(velocity, 1);
+        self.startled = velocity[0].hypot(velocity[1]) > 850.;
         self.stay_at = self.body.x;
         self.resume = 3.;
-        self.idle = 0.;
+        self.reset_idle();
         self.greeting = false;
         self.forced_sleep = false;
         self.start(Action::Air, 0.);
@@ -201,7 +280,7 @@ impl Pet {
         if self.mode == Mode::Quiet {
             return;
         }
-        self.idle = 0.;
+        self.reset_idle();
         self.forced_sleep = false;
         self.energy = self.energy.max(0.6);
         if self.action == Action::Sleep {
@@ -209,12 +288,35 @@ impl Pet {
         }
     }
 
+    pub(crate) fn greet(&mut self, playful: bool) -> bool {
+        if self.focused {
+            return false;
+        }
+        if self.trust >= 0.68 {
+            self.routine(&[(Action::Hello, 1.46), (Action::Knead, 2.5)]);
+        } else if playful {
+            self.routine(&[(Action::Hello, 1.46), (Action::Tilt, 1.3)]);
+        } else {
+            self.start(Action::Hello, 1.46);
+        }
+        true
+    }
+
     pub fn touch(&mut self, stroke: bool) {
+        self.touch_at(Zone::Head, stroke);
+    }
+
+    pub fn touch_at(&mut self, zone: Zone, stroke: bool) {
         if self.mode == Mode::Quiet || matches!(self.action, Action::Held | Action::Air) {
             return;
         }
-        self.idle = 0.;
-        self.trust = (self.trust + 0.04).min(1.);
+        self.detour = 0.;
+        self.zone = zone;
+        self.greeting = false;
+        self.reset_idle();
+        if self.touch_delay <= 0. {
+            self.trust = (self.trust + if stroke { 0.024 } else { 0.012 }).min(1.);
+        }
         if self.action == Action::Sleep {
             self.wake();
             return;
@@ -240,6 +342,9 @@ impl Pet {
             return;
         }
         self.wake();
+        self.greeting = false;
+        self.travel.clear();
+        self.startled = false;
         self.body.launch([0., 540.], 0);
         self.start(Action::Air, 0.);
     }
@@ -255,13 +360,24 @@ impl Pet {
         if self.mode == Mode::Quiet {
             return;
         }
+        self.ball_held = false;
         if self.ball.take().is_some() {
-            if matches!(self.action, Action::Walk | Action::Run) {
+            if matches!(
+                self.action,
+                Action::Walk
+                    | Action::Run
+                    | Action::Reach
+                    | Action::Stalk
+                    | Action::Bat
+                    | Action::Pounce
+            ) {
                 self.rest();
             }
             return;
         }
         self.wake();
+        self.leave_ledge();
+        self.stop_crossing();
         let sign = if self.body.x > self.world.width * 0.5 {
             -1.
         } else {
@@ -270,20 +386,49 @@ impl Pet {
         let mut ball = Body::new(self.world.limit(self.body.x + sign * 125., 17.), 95.);
         ball.launch([sign * 165., 180.], 4);
         self.ball = Some(ball);
+        self.renew_interest();
+        if !matches!(self.action, Action::Held | Action::Air | Action::Wake) {
+            self.rest();
+        }
         self.paw_delay = 0.45;
         self.greeting = false;
     }
 
     pub fn throw_ball(&mut self, x: f32, y: f32, velocity: [f32; 2]) {
+        if self.mode == Mode::Quiet || self.forced_sleep {
+            return;
+        }
+        self.ball_held = false;
+        self.renew_interest();
         let mut ball = Body::new(x, y);
         ball.confine(self.world, 17., 34.);
         ball.launch(velocity, 5);
         self.ball = Some(ball);
         self.paw_delay = 0.4;
+        if matches!(self.action, Action::Reach | Action::Stalk) {
+            self.start(Action::Stalk, 0.22);
+        }
+    }
+
+    fn renew_interest(&mut self) {
+        // Only the user renews a play session. Self-generated bounces and
+        // paw hits must never keep a forgotten ball alive indefinitely.
+        self.interest = 35. + self.energy * 28. + self.trust * 12.;
+    }
+
+    pub fn grip_ball(&mut self, position: Option<[f32; 2]>) {
+        self.ball_held = self.ball.is_some() && position.is_some();
+        if let (Some(ball), Some([x, y])) = (&mut self.ball, position) {
+            *ball = Body::new(x, y.max(0.));
+            self.renew_interest();
+        }
     }
 
     fn choose(&mut self, settings: &Settings, cursor: Option<[f32; 2]>) {
         self.curiosity = self.rng.random_range(0.1..1.);
+        if settings.remember && settings.memory.likes_play() {
+            self.curiosity = (self.curiosity + 0.18).min(1.);
+        }
         let roll = self.rng.random_range(0..100);
         let walk = match settings.activity {
             1 => 15,
@@ -291,9 +436,18 @@ impl Pet {
             _ => 35,
         };
         match roll {
-            0..10 => self.start(Action::Stretch, 1.3),
-            10..20 => self.start(Action::Watch, 2.7),
-            _ if roll < 20 + walk && self.mode == Mode::Free => {
+            87..=98 if self.trust >= 0.68 && !self.on_ledge() => self.start(Action::Knead, 2.6),
+            _ if self.on_ledge() && roll < 30 => self.start(Action::Drape, 6.5),
+            _ if self.on_ledge() && roll < 63 => {
+                let ledge = self.travel.ledge.unwrap();
+                let x = if self.body.x < (ledge.left + ledge.right) * 0.5 {
+                    ledge.right
+                } else {
+                    ledge.left
+                };
+                self.walk_to(x, false);
+            }
+            _ if roll < walk && self.mode == Mode::Free && self.energy > 0.15 => {
                 let mut x = self.body.x + self.rng.random_range(-385.0..385.);
                 if let Some([px, _]) = cursor
                     && self.curiosity > 0.95 - self.trust * 0.24
@@ -302,12 +456,25 @@ impl Pet {
                 }
                 self.walk_to(x, settings.activity == 3 && self.curiosity > 0.55);
             }
-            _ => self.rest(),
+            85.. => self.rest(),
+            _ => {
+                let steps = self.routines.choose(
+                    &mut self.rng,
+                    self.energy,
+                    self.trust,
+                    self.curiosity,
+                    settings.activity,
+                );
+                self.routine(steps);
+            }
         }
     }
 
     fn walk_to(&mut self, x: f32, run: bool) {
         self.goal = self.world.limit(x, PET_MARGIN);
+        if let Some(ledge) = self.travel.ledge {
+            self.goal = self.goal.clamp(ledge.left, ledge.right);
+        }
         if (self.body.x - self.goal).abs() < 3. {
             self.rest();
             return;
@@ -323,9 +490,30 @@ impl Pet {
             return;
         };
         let dx = ball.x - self.body.x;
-        // A stretched paw projects to about 31 units, the ball radius is 17.
-        if dx.abs() > 49. {
-            self.walk_to(ball.x - dx.signum() * 40., dx.abs() > 210.);
+        if self.interest <= 4. {
+            if self.action != Action::Sit {
+                self.rest();
+            }
+            return;
+        }
+        // A slow ball a short spring away invites a crouch and two-paw
+        // pounce. Commit to the landing point so moving a toy can foil it.
+        if (66.0..=156.).contains(&dx.abs())
+            && ball.y <= 20.
+            && ball.vx.abs() <= 85.
+            && self.energy > 0.15
+            && self.paw_delay <= 0.
+            && self.interest > 10.
+        {
+            self.direction = dx.signum();
+            self.goal = self.world.limit(ball.x - self.direction * 34., PET_MARGIN);
+            self.start(Action::Pounce, 1.27);
+            self.paw_delay = 2.1;
+        } else if dx.abs() > 49. {
+            // A stretched paw projects to about 31 units, the ball radius is 17.
+            let lead = (ball.vx * 0.14).clamp(-40., 40.);
+            let goal = ball.x + lead - dx.signum() * 40.;
+            self.walk_to(goal, dx.abs() > 210. && self.interest > 10.);
         } else if ball.y < 30. && self.paw_delay <= 0. {
             self.direction = dx.signum();
             self.start(Action::Bat, 0.42);
@@ -360,17 +548,43 @@ impl Pet {
         self.resume -= STEP;
         self.touch_delay -= STEP;
         self.paw_delay -= STEP;
-        if let Some(ball) = &mut self.ball {
+        self.travel.cooldown -= STEP;
+        if let Some(ball) = &mut self.ball
+            && !self.ball_held
+        {
+            self.interest -= STEP;
             ball.step(self.world, true);
             self.spin = (self.spin + ball.vx * STEP / 17.).rem_euclid(std::f32::consts::TAU);
+            if self.interest <= 0. {
+                self.toggle_ball();
+            }
         }
         // Start the impulse on the same frame as the projected impact lines.
-        if self.action == Action::Bat && self.elapsed >= 0.09 && self.elapsed - STEP < 0.09 {
+        if !self.ball_held
+            && self.action == Action::Bat
+            && self.elapsed >= 0.09
+            && self.elapsed - STEP < 0.09
+        {
             self.hit_ball();
+        }
+        if !self.ball_held && self.action == Action::Pounce && self.ball.is_some() {
+            // The rig lifts the paws from 0.55 to 1.07 seconds. Cover the
+            // fixed horizontal distance in that interval, striking near
+            // touchdown only if the real ball is still in reach.
+            if self.elapsed > 0.55 {
+                let remaining = (1.07 - self.elapsed + STEP).max(STEP);
+                self.body.x += (self.goal - self.body.x) * (STEP / remaining);
+            }
+            if self.elapsed >= 1.02 && self.elapsed - STEP < 1.02 {
+                self.hit_ball();
+            }
         }
         match self.action {
             Action::Held => return,
             Action::Air => {
+                if self.flight_step() {
+                    return;
+                }
                 if self.body.step(self.world, false) {
                     self.stay_at = self.body.x;
                     self.start(Action::Land, 0.23);
@@ -392,9 +606,44 @@ impl Pet {
             }
             return;
         }
+        if self.ball_held
+            && let Some(ball) = self.ball
+        {
+            let dx = ball.x - self.body.x;
+            if dx.abs() > 8. {
+                self.direction = dx.signum();
+            }
+            let pose = if ball.y > 62. && dx.abs() < 105. {
+                Action::Reach
+            } else {
+                Action::Stalk
+            };
+            if self.action != pose {
+                self.start(pose, 0.);
+            }
+            return;
+        }
+        // Count quiet routines towards the rest interval, including when
+        // running at a reduced frame rate. User input always takes priority.
+        let sleepy_after = settings.sleep_minutes as f32 * 60.;
+        if self.ball.is_some() {
+            self.reset_idle();
+            self.energy = (self.energy - STEP / 155.).max(0.);
+        } else {
+            self.idle += STEP;
+            self.energy = (self.energy - STEP * 0.88 / sleepy_after).max(0.);
+            if self.mode != Mode::Follow && self.idle >= sleepy_after && self.energy < 0.25 {
+                self.start(Action::Sleep, 0.);
+                return;
+            }
+        }
         if self.action == Action::Land && self.timer <= 0. {
-            if self.greeting && self.mode == Mode::Free {
+            if self.on_ledge() {
+                self.start(Action::Drape, 4.8);
+            } else if self.greeting && self.mode == Mode::Free {
                 self.start(Action::Watch, 1.45);
+            } else if std::mem::take(&mut self.startled) && self.ball.is_none() {
+                self.routine(routine::STARTLED);
             } else {
                 self.rest();
             }
@@ -412,21 +661,20 @@ impl Pet {
             };
             self.walk_to(self.body.x + dx, false);
         }
-        if self.action == Action::Wake && self.timer <= 0. {
-            self.rest();
-        }
         if !matches!(self.action, Action::Sit | Action::Walk | Action::Run) {
             if self.timer > 0. {
                 return;
             }
+            if let Some(next) = self.routines.next() {
+                self.beat(next);
+                return;
+            }
             self.rest();
         }
-        let sleepy_after = settings.sleep_minutes as f32 * 60.;
-        self.idle += STEP;
-        self.energy = (self.energy - STEP * 0.88 / sleepy_after).max(0.);
         if self.ball.is_some() {
-            self.idle = 0.;
             self.play();
+        } else if self.detour > 0. {
+            // Finish the short sidestep before returning home or following.
         } else if self.mode == Mode::Stay && self.body.x != self.stay_at {
             let d = (self.body.x - self.stay_at).abs();
             if d < 3. {
@@ -435,7 +683,18 @@ impl Pet {
             } else {
                 self.walk_to(self.stay_at, d > 260.);
             }
-        } else if self.mode == Mode::Follow {
+        } else if self.focused {
+            if self.action == Action::Sit {
+                self.start(
+                    if self.on_ledge() {
+                        Action::Drape
+                    } else {
+                        Action::Loaf
+                    },
+                    12.,
+                );
+            }
+        } else if self.mode == Mode::Follow && self.travel.cross.is_none() {
             if self.resume <= 0. {
                 if let Some([x, _]) = cursor {
                     let dx = x - self.body.x;
@@ -448,9 +707,23 @@ impl Pet {
                     self.rest();
                 }
             }
-        } else if self.idle >= sleepy_after && self.energy < 0.25 {
-            self.start(Action::Sleep, 0.);
-            return;
+        } else if self.action == Action::Sit
+            && let Some(action) = self.pointer.respond(self.trust)
+        {
+            if self.gaze[0].abs() > 0.07 {
+                self.direction = self.gaze[0].signum();
+            }
+            self.start(
+                action,
+                match action {
+                    Action::Flinch => 0.77,
+                    Action::Reach => 1.4,
+                    _ => 1.9,
+                },
+            );
+        } else if !self.bedtime && self.idle >= sleepy_after - 6.55 && self.action == Action::Sit {
+            self.bedtime = true;
+            self.routine(routine::BEDTIME);
         } else if self.action == Action::Sit && self.timer <= 0. {
             self.choose(settings, cursor);
         }
@@ -462,11 +735,117 @@ impl Pet {
             };
             let delta = self.goal - self.body.x;
             let dist = delta.abs().min(speed * STEP);
-            self.direction = delta.signum();
+            if delta.abs() > 0.001 {
+                self.direction = delta.signum();
+            }
             self.body.x += dist * self.direction;
             if delta.abs() <= dist {
-                self.rest();
+                if self.travel.peek {
+                    self.direction = if self.body.x < self.world.width * 0.5 {
+                        1.
+                    } else {
+                        -1.
+                    };
+                    self.start(Action::Peek, 3.35);
+                } else if self.travel.cross.is_none() {
+                    self.rest();
+                }
             }
+        }
+    }
+
+    pub fn yielding(&self) -> bool {
+        self.detour > 0.75
+    }
+
+    pub fn set_focused(&mut self, focused: bool) {
+        if self.focused == focused {
+            return;
+        }
+        self.focused = focused;
+        if focused {
+            self.stop_crossing();
+            self.greeting = false;
+            if self.ball.is_some() && !self.ball_held {
+                self.toggle_ball();
+            }
+            if matches!(
+                self.action,
+                Action::Sit
+                    | Action::Walk
+                    | Action::Run
+                    | Action::Watch
+                    | Action::Chase
+                    | Action::Pounce
+            ) {
+                self.start(Action::Loaf, 8.);
+            }
+        } else if self.action == Action::Loaf {
+            self.rest();
+        }
+    }
+
+    pub fn remind(&mut self) {
+        if self.mode == Mode::Quiet
+            || self.forced_sleep
+            || self.ball.is_some()
+            || self.travel.cross.is_some()
+            || matches!(
+                self.action,
+                Action::Held | Action::Air | Action::Purr | Action::Meow | Action::Bat
+            )
+        {
+            return;
+        }
+        self.wake();
+        self.start(Action::Stretch, 1.45);
+    }
+
+    fn avoid(&mut self, dt: f32, settings: &Settings, cursor: Option<[f32; 2]>) {
+        if !settings.smart_avoid
+            || self.mode == Mode::Quiet
+            || self.action == Action::Held
+            || self.ball.is_some()
+            || self.travel.cross.is_some()
+        {
+            self.detour = 0.;
+            return;
+        }
+        self.detour = (self.detour - dt).max(0.);
+        let Some([x, _]) = cursor else {
+            return;
+        };
+        if self.detour > 0.
+            || !self.pointer.closing
+            || self.pointer.speed < 780.
+            || self.pointer.distance > 84.
+        {
+            return;
+        }
+        self.detour = 1.68;
+        // A sleeping, perched or deliberately interacting cat yields input
+        // without waking, losing its support or interrupting the gesture.
+        if self.on_ledge()
+            || self.greeting
+            || !matches!(
+                self.action,
+                Action::Watch
+                    | Action::Sit
+                    | Action::Walk
+                    | Action::Run
+                    | Action::Loaf
+                    | Action::Tilt
+            )
+        {
+            return;
+        }
+        let side = if x < self.body.x { 1. } else { -1. };
+        let mut to = self.world.limit(self.body.x + side * 128., PET_MARGIN);
+        if (to - self.body.x).abs() < 70. {
+            to = self.world.limit(self.body.x - side * 128., PET_MARGIN);
+        }
+        if (to - x).abs() >= 75. {
+            self.walk_to(to, true);
         }
     }
 
@@ -476,15 +855,38 @@ impl Pet {
             self.accumulator = 0.;
             return;
         }
-        let dt = dt.clamp(0., 0.25);
+        let dt = dt.clamp(
+            0.,
+            if self.action == Action::Sleep {
+                0.5
+            } else {
+                0.25
+            },
+        );
         self.age = (self.age + dt).rem_euclid(3600.);
+        self.pointer.observe(
+            dt,
+            cursor.filter(|_| self.mode != Mode::Quiet),
+            [self.body.x, self.body.y + 48.],
+        );
+        self.avoid(dt, settings, cursor);
+        let swing = match self.action {
+            Action::Held => self.pointer.velocity[0] / 1150.,
+            Action::Air => self.body.vx / 900.,
+            _ => 0.,
+        };
+        self.sway += (swing.clamp(-1., 1.) - self.sway) * (1. - (-dt * 13.).exp());
         let target = self.ball.map(|b| [b.x, b.y + 17.]).or(cursor);
         let desired = if self.action == Action::Sleep {
             [0., 0.]
         } else if let Some([x, y]) = target {
             let dx = x - self.body.x;
             let dy = self.body.y + 58. - y;
-            let near = (1. - (dx.hypot(dy) - 80.) / 125.).clamp(0., 1.);
+            let near = if self.ball.is_some() {
+                1.
+            } else {
+                (1. - (dx.hypot(dy) - 80.) / 125.).clamp(0., 1.)
+            };
             [dx / 82. * near, dy / 75. * near]
         } else {
             [0., 0.]
@@ -524,6 +926,157 @@ mod tests {
             p.tick(1. / 60., s, Some([220., 100.]));
         }
     }
+
+    #[test]
+    fn jumps_between_visible_edges_then_falls_when_the_window_is_lost() {
+        let (mut p, s) = startup(Mode::Free);
+        run(&mut p, &s, 4.);
+        let a = Ledge {
+            id: 1,
+            origin: 400.,
+            left: 465.,
+            right: 840.,
+            y: 280.,
+        };
+        let b = Ledge {
+            id: 2,
+            origin: 0.,
+            left: 68.,
+            right: 300.,
+            y: 146.,
+        };
+        assert!(p.explore(&[a, b], true));
+        run(&mut p, &s, 0.24);
+        assert!(p.body.y > 50. && p.body.y < 380.);
+        run(&mut p, &s, 1.3);
+        assert_eq!(p.action, Action::Drape);
+        assert_eq!(p.body.y, a.y);
+        let x = p.body.x;
+        let moved = Ledge {
+            origin: 370.,
+            left: 435.,
+            right: 810.,
+            y: 318.,
+            ..a
+        };
+        p.follow_ledge(&[moved, b]);
+        assert_eq!([p.body.x, p.body.y], [x - 30., 318.]);
+        p.walk_to(100., false);
+        run(&mut p, &s, 2.);
+        assert_eq!(p.body.x, moved.left);
+        assert!(p.explore(&[moved, b], true));
+        run(&mut p, &s, 1.6);
+        assert_eq!(p.body.y, b.y);
+        assert_eq!(p.body.x, b.right);
+        p.follow_ledge(&[moved]);
+        assert!(!p.on_ledge());
+        assert_eq!(p.action, Action::Air);
+        run(&mut p, &s, 1.3);
+        assert_eq!(p.body.y, 0.);
+    }
+
+    #[test]
+    fn interrupted_leap_and_manual_actions_never_leave_a_floating_cat() {
+        let (mut p, mut s) = startup(Mode::Free);
+        let edge = Ledge {
+            id: 3,
+            origin: 260.,
+            left: 330.,
+            right: 860.,
+            y: 225.,
+        };
+        run(&mut p, &s, 4.);
+        assert!(p.explore(&[edge], true));
+        run(&mut p, &s, 0.32);
+        s.select(Mode::Quiet);
+        run(&mut p, &s, 2.);
+        assert!(!p.on_ledge());
+        assert_eq!(p.action, Action::Sleep);
+        assert_eq!(p.body.y, 0.);
+        s.select(Mode::Free);
+        run(&mut p, &s, 1.5);
+        assert!(p.explore(&[edge], true));
+        run(&mut p, &s, 1.7);
+        p.toggle_ball();
+        run(&mut p, &s, 2.);
+        assert!(!p.on_ledge());
+        assert_eq!(p.body.y, 0.);
+        assert!(!p.explore(&[edge], true));
+    }
+
+    #[test]
+    fn edge_peek_and_crossing_can_be_interrupted() {
+        let (mut p, s) = startup(Mode::Free);
+        run(&mut p, &s, 4.);
+        p.peek();
+        run(&mut p, &s, 2.6);
+        assert_eq!(p.action, Action::Peek);
+        assert_eq!(p.direction, -1.);
+        p.touch(true);
+        assert_eq!(p.action, Action::Purr);
+        run(&mut p, &s, 2.2);
+        assert!(p.begin_crossing(64.));
+        run(&mut p, &s, 0.25);
+        p.hold();
+        assert!(p.crossing().is_none());
+        p.drop_at(130., 0., [0., 0.]);
+        run(&mut p, &s, 3.1);
+        assert!(p.begin_crossing(64.));
+        run(&mut p, &s, 0.8);
+        assert!(p.at_exit());
+        p.enter_screen(
+            World {
+                width: 800.,
+                height: 420.,
+            },
+            736.,
+        );
+        run(&mut p, &s, 1.);
+        assert!(!p.at_exit());
+        assert!((p.body.x - 618.).abs() < 0.1);
+    }
+
+    #[test]
+    fn grooming_runs_in_order_and_touch_interrupts_the_chain() {
+        let (mut p, s) = startup(Mode::Stay);
+        run(&mut p, &s, 1.);
+        p.routine(&[(Action::Lick, 0.5), (Action::Wash, 0.8), (Action::Loaf, 7.)]);
+        run(&mut p, &s, 0.6);
+        assert_eq!(p.action, Action::Wash);
+        p.touch(true);
+        assert_eq!(p.action, Action::Purr);
+        run(&mut p, &s, 2.4);
+        assert_eq!(p.action, Action::Sit);
+        assert_eq!(p.resting_x(), 500.);
+    }
+
+    #[test]
+    fn fast_throw_startles_once_and_quiet_preempts_every_routine() {
+        let (mut p, mut s) = startup(Mode::Free);
+        p.drop_at(480., 8., [920., 0.]);
+        run(&mut p, &s, 0.55);
+        assert_eq!(p.action, Action::Startle);
+        s.select(Mode::Quiet);
+        run(&mut p, &s, 4.);
+        assert_eq!(p.action, Action::Sleep);
+        s.restore();
+        run(&mut p, &s, 2.);
+        assert_eq!(p.action, Action::Sit);
+    }
+
+    #[test]
+    fn routines_do_not_delay_auto_sleep_at_reduced_frame_rates() {
+        for seed in 0..48 {
+            let (mut p, mut s) = startup(Mode::Stay);
+            p.rng = SmallRng::seed_from_u64(seed);
+            s.sleep_minutes = 1;
+            for _ in 0..(62 * 15) {
+                p.tick(1. / 15., &s, None);
+            }
+            assert_eq!(p.action, Action::Sleep, "seed {seed}");
+        }
+    }
+
     #[test]
     fn free_lands_then_explores_and_stays_in_bounds() {
         let (mut p, s) = startup(Mode::Free);
@@ -553,6 +1106,61 @@ mod tests {
         assert_eq!(p.action, Action::Sit);
     }
     #[test]
+    fn avoid_fast_approach_and_return_home_without_waking_sleepers() {
+        let (mut p, mut s) = startup(Mode::Stay);
+        s.smart_avoid = true;
+        run(&mut p, &s, 1.);
+        p.tick(1. / 15., &s, Some([475., 48.]));
+        assert!(p.yielding());
+        assert!(p.body.x > 500.);
+        run(&mut p, &s, 1.1);
+        assert!(!p.yielding());
+        assert!(p.body.x > 610.);
+        run(&mut p, &s, 2.8);
+        assert_eq!(p.body.x, 500.);
+        p.sleep();
+        p.tick(0.2, &s, Some([490., 48.]));
+        assert!(p.yielding());
+        assert_eq!(p.action, Action::Sleep);
+        run(&mut p, &s, 3.);
+        assert_eq!(p.action, Action::Sleep);
+    }
+
+    #[test]
+    fn slow_mouse_move_or_disabled_avoidance_keeps_interaction() {
+        let (mut p, mut s) = startup(Mode::Stay);
+        run(&mut p, &s, 1.);
+        p.tick(1. / 15., &s, Some([498., 48.]));
+        assert!(!p.yielding());
+        s.smart_avoid = true;
+        for x in (400..500).step_by(3) {
+            p.tick(1. / 30., &s, Some([x as f32, 48.]));
+            assert!(!p.yielding());
+        }
+        p.touch(true);
+        assert_eq!(p.action, Action::Purr);
+    }
+
+    #[test]
+    fn focus_pauses_follow_without_losing_the_mode_and_respects_manual_sleep() {
+        let (mut p, s) = startup(Mode::Follow);
+        run(&mut p, &s, 1.);
+        p.set_focused(true);
+        let home = p.body.x;
+        for _ in 0..110 {
+            p.tick(0.2, &s, Some([1020., 50.]));
+        }
+        assert_eq!(p.body.x, home);
+        assert_eq!(p.action, Action::Loaf);
+        p.set_focused(false);
+        run(&mut p, &s, 4.);
+        assert!((p.body.x - 310.).abs() < 1.);
+        p.sleep();
+        p.remind();
+        assert_eq!(p.action, Action::Sleep);
+    }
+
+    #[test]
     fn follow_stops_and_respects_drag_pause() {
         let (mut p, s) = startup(Mode::Follow);
         run(&mut p, &s, 5.);
@@ -566,6 +1174,101 @@ mod tests {
         run(&mut p, &s, 2.);
         assert!(p.body.x < 700.);
     }
+    #[test]
+    fn moving_a_held_ball_uses_live_gaze_without_stepping_its_physics() {
+        let (mut p, s) = startup(Mode::Stay);
+        run(&mut p, &s, 1.);
+        p.toggle_ball();
+        let before = p.age;
+        p.grip_ball(Some([455., 135.]));
+        run(&mut p, &s, 1.);
+        assert!(p.age > before && p.gaze[0] < -0.45 && p.gaze[1] < -0.9);
+        assert_eq!(p.action, Action::Reach);
+        assert_eq!(p.ball, Some(Body::new(455., 135.)));
+        p.grip_ball(Some([615., 14.]));
+        run(&mut p, &s, 1.);
+        assert!(p.gaze[0] > 0.9 && p.gaze[1] > 0.3);
+        assert_eq!(p.action, Action::Stalk);
+        assert_eq!(p.body.x, 500.);
+        p.throw_ball(615., 14., [300., 320.]);
+        run(&mut p, &s, 0.15);
+        assert!(p.ball.unwrap().x > 640.);
+        run(&mut p, &s, 3.);
+        assert!(p.body.x > 500.);
+    }
+
+    #[test]
+    fn user_renews_play_but_self_hits_expire_and_stay_returns_home() {
+        let (mut p, s) = startup(Mode::Stay);
+        run(&mut p, &s, 2.);
+        p.toggle_ball();
+        run(&mut p, &s, 34.);
+        assert!(p.ball.is_some());
+        p.throw_ball(900., 0., [0., 0.]);
+        run(&mut p, &s, 32.);
+        assert!(p.ball.is_some());
+        run(&mut p, &s, 54.);
+        assert!(p.ball.is_none());
+        assert!((p.body.x - 500.).abs() < 1.);
+    }
+
+    #[test]
+    fn touch_reactions_respect_sleep_and_quiet() {
+        let (mut p, mut s) = startup(Mode::Stay);
+        run(&mut p, &s, 2.);
+        p.touch_at(Zone::Ear, false);
+        assert_eq!(p.zone, Zone::Ear);
+        assert_eq!(p.action, Action::Meow);
+        p.sleep();
+        p.touch_at(Zone::Chin, true);
+        assert_eq!(p.action, Action::Wake);
+        s.select(Mode::Quiet);
+        run(&mut p, &s, 2.);
+        p.touch_at(Zone::Tail, false);
+        p.throw_ball(100., 30., [0., 0.]);
+        assert_eq!(p.action, Action::Sleep);
+        assert!(p.ball.is_none());
+    }
+
+    #[test]
+    fn pouncing_aligns_with_touchdown_and_a_moving_ball_can_escape() {
+        for moved in [false, true] {
+            let (mut p, s) = startup(Mode::Stay);
+            run(&mut p, &s, 1.);
+            p.toggle_ball();
+            p.throw_ball(620., 0., [0.; 2]);
+            run(&mut p, &s, 0.5);
+            assert_eq!(p.action, Action::Pounce);
+            let from = p.body.x;
+            run(&mut p, &s, 0.4);
+            assert_eq!(p.body.x, from);
+            if moved {
+                p.throw_ball(875., 0., [0.; 2]);
+            }
+            run(&mut p, &s, 0.46);
+            assert!(p.body.x > from && p.body.x < 586.);
+            assert_eq!(p.ball.unwrap().vx, 0.);
+            run(&mut p, &s, 0.18);
+            assert!((p.body.x - 586.).abs() < 0.01);
+            assert_eq!(p.ball.unwrap().vx > 0., !moved);
+            p.toggle_ball();
+            run(&mut p, &s, 2.);
+            assert_eq!(p.body.x, 500.);
+        }
+    }
+
+    #[test]
+    fn interrupting_the_first_look_does_not_block_later_exploration() {
+        let (mut p, s) = startup(Mode::Free);
+        run(&mut p, &s, 1.);
+        assert_eq!(p.action, Action::Watch);
+        p.roll();
+        run(&mut p, &s, 1.5);
+        assert!(!p.greeting);
+        p.travel.cooldown = 0.;
+        assert!(p.ready_to_explore());
+    }
+
     #[test]
     fn gestures_yarn_and_quiet_priority() {
         let (mut p, mut s) = startup(Mode::Stay);
