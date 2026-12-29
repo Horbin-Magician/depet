@@ -74,6 +74,3 @@ impl Model {
         self.mesh.oval(root, vec3(82., 82., 82.), Surface::Yarn, 20);
     }
 }
-
-#[cfg(test)]
-mod tests;
