@@ -106,6 +106,17 @@ try {
     Assert-Setting ([Math]::Abs($pos.Right-$pos.Left-225*$scale) -le 1) 'restored size'
     Assert-Setting ([PetInput]::WindowFromPoint($center) -eq $pet) 'stationary pet has usable region'
     'PASS: interaction and system tabs, durable settings, stationary restart'
+    $copy=Start-Process -FilePath $exe -ArgumentList "$options --settings" -WindowStyle Hidden -PassThru
+    try {
+        Assert-Setting ($copy.WaitForExit(2300) -and $copy.ExitCode -eq 0) 'duplicate settings launcher exits'
+    }finally{$copy.Dispose()}
+    Wait-Setting { [PetInput]::Other($proc.Id,$pet,$min,$max) -ne 0 } 'reopen preferences via second launch'
+    $prefs=[PetInput]::Other($proc.Id,$pet,$min,$max)
+    Start-Sleep -Milliseconds 300
+    Click-Setting 440 360
+    Stop-TestInstance
+    Assert-Setting ((Get-Setting).opacity -eq 100) 'last edit persisted on immediate shutdown'
+    'PASS: reopen preferences and preserve last edit on immediate exit'
 } finally {
     try {Stop-TestInstance} finally {
         [void][PetInput]::SetForegroundWindow($original)

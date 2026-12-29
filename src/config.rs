@@ -117,7 +117,17 @@ impl Store {
             saved: None,
             read_only: false,
         };
-        if let Ok(bytes) = fs::read(&store.path) {
+        let data = match fs::metadata(&store.path) {
+            Ok(meta) if meta.len() > 1024 * 1024 => {
+                // A settings file is normally a few hundred bytes. Treat an
+                // unexpectedly large file as foreign rather than replacing it.
+                store.read_only = true;
+                return (store, Settings::default());
+            }
+            Ok(_) => fs::read(&store.path),
+            Err(error) => Err(error),
+        };
+        if let Ok(bytes) = data {
             // A future schema must not be downgraded or overwritten.
             if serde_json::from_slice::<serde_json::Value>(&bytes)
                 .ok()
@@ -139,6 +149,10 @@ impl Store {
                 )
                 .is_err();
             }
+        } else if let Err(error) = data
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            store.read_only = true;
         }
         (store, Settings::default())
     }
@@ -152,12 +166,15 @@ impl Store {
         }
         let dir = self.path.parent().unwrap();
         fs::create_dir_all(dir)?;
-        let temp = dir.join(format!("settings.{}.tmp", std::process::id()));
+        let temp = dir.join(format!("settings.{:016x}.tmp", rand::random::<u64>()));
         let bytes = serde_json::to_vec_pretty(&settings)?;
         {
-            let mut file = fs::File::create(&temp)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
+            let mut file = fs::File::create_new(&temp)?;
+            if let Err(e) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
+                drop(file);
+                let _ = fs::remove_file(&temp);
+                return Err(e);
+            }
         }
         let wide = |path: &Path| {
             path.as_os_str()
@@ -175,7 +192,9 @@ impl Store {
             )
         } == 0
         {
-            return Err(io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            let _ = fs::remove_file(&temp);
+            return Err(error);
         }
         self.saved = Some(settings);
         Ok(())
@@ -215,6 +234,23 @@ mod tests {
         fs::write(&path, br#"{"version":42}"#).unwrap();
         assert!(Store::load(&dir).0.save(s).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), r#"{"version":42}"#);
+        let file = fs::File::create(&path).unwrap();
+        file.set_len(1024 * 1024 + 1).unwrap();
+        drop(file);
+        assert!(Store::load(&dir).0.save(s).is_err());
+        assert_eq!(fs::metadata(&path).unwrap().len(), 1024 * 1024 + 1);
+        // A sharing violation must not be mistaken for an absent file.
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::write(&path, "{}").unwrap();
+        let lock = fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let (mut blocked, _) = Store::load(&dir);
+        drop(lock);
+        assert!(blocked.save(s).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{}");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

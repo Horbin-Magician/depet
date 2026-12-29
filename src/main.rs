@@ -7,6 +7,7 @@ mod drag;
 mod geometry;
 mod native;
 mod overlay;
+mod persist;
 mod preferences;
 mod rig;
 mod screen;
@@ -53,7 +54,7 @@ struct Companion {
     last: Instant,
     desktop: Desktop,
     screen: Screen,
-    store: Option<Store>,
+    store: Option<persist::Writer>,
     check_screen: Instant,
     next_save: Instant,
     next_tick: Instant,
@@ -94,7 +95,7 @@ impl Companion {
             (None, Settings::default())
         } else {
             let (store, settings) = Store::load(&launch.dir);
-            (Some(store), settings)
+            (Some(persist::Writer::new(store)), settings)
         };
         let screen = Screen::resolve(settings.location.unwrap_or([0, 0]), settings.zoom)
             .expect("primary work area");
@@ -194,12 +195,13 @@ impl Companion {
         let dt = now.duration_since(self.last).as_secs_f32();
         self.last = now;
         let native = &self.desktop.native;
-        if self
-            .session
-            .as_ref()
-            .is_some_and(session::Session::requested)
-        {
-            native.summon();
+        if let Some(instance) = &self.session {
+            if instance.requested() {
+                native.summon();
+            }
+            if instance.settings_requested() {
+                native.emit(Event::Preferences);
+            }
         }
         let events = std::mem::take(&mut *native.events.borrow_mut());
         if native.probe {
@@ -400,27 +402,31 @@ impl Companion {
     }
 
     fn save_if_due(&mut self, now: Instant) {
-        if now >= self.next_save {
-            self.save();
-            self.next_save = now + Duration::from_secs(2);
+        if now < self.next_save {
+            return;
         }
-    }
-
-    fn save(&mut self) {
-        if let Some(store) = &mut self.store
-            && store.save(self.desktop.native.settings.get()).is_err()
-        {
-            self.desktop
-                .native
-                .issue
-                .set(Some("配置只读或无法写入，更改仅本次有效"));
+        self.next_save = now + Duration::from_millis(750);
+        let moving = matches!(
+            self.state.action,
+            Action::Held | Action::Air | Action::Walk | Action::Run
+        );
+        let native = &self.desktop.native;
+        const ERROR: &str = "配置只读或无法写入，更改仅本次有效";
+        if let Some(store) = &mut self.store {
+            if !store.submit(native.settings.get(), moving) {
+                native.issue.set(Some(ERROR));
+            } else if native.issue.get() == Some(ERROR) {
+                native.issue.set(None);
+            }
         }
     }
 }
 
 impl Drop for Companion {
     fn drop(&mut self) {
-        self.save();
+        if let Some(store) = &mut self.store {
+            store.finish(self.desktop.native.settings.get());
+        }
     }
 }
 
@@ -494,7 +500,7 @@ fn main() {
     let session = if launch.probe {
         None
     } else {
-        let Some(instance) = session::Session::start(&launch.dir) else {
+        let Some(instance) = session::Session::start(&launch.dir, launch.preferences) else {
             return;
         };
         Some(instance)
