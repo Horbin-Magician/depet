@@ -2,6 +2,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 mod audio;
 mod desktop;
+mod diagnostics;
 mod drag;
 mod geometry;
 mod native;
@@ -19,6 +20,7 @@ use depet::{
     config::{self, Settings, Store},
 };
 use desktop::Desktop;
+use diagnostics::Diagnostics;
 use geometry::{Frame, RIM, SIDE, Shape};
 use gpui::{prelude::*, *};
 use native::Event;
@@ -34,10 +36,12 @@ struct Launch {
     probe: bool,
     raw: bool,
     preferences: bool,
+    diagnostics: Option<Diagnostics>,
     dir: PathBuf,
 }
 
 struct Companion {
+    diagnostics: Option<Diagnostics>,
     voice: audio::Voice,
     preferences: Option<WindowHandle<Preferences>>,
     opening_prefs: bool,
@@ -52,6 +56,29 @@ struct Companion {
     store: Option<Store>,
     check_screen: Instant,
     next_save: Instant,
+    next_tick: Instant,
+    frame_pending: bool,
+    vsync: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Cadence {
+    Motion,
+    Walk,
+    Idle,
+    Sleep,
+    Hidden,
+}
+
+impl Cadence {
+    fn period(self) -> Duration {
+        Duration::from_micros(match self {
+            Self::Motion => 16_667,
+            Self::Walk => 33_333,
+            Self::Idle => 66_667,
+            Self::Sleep | Self::Hidden => 200_000,
+        })
+    }
 }
 
 impl Companion {
@@ -61,7 +88,9 @@ impl Companion {
         session: Option<session::Session>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (store, settings) = if launch.probe {
+        let (store, settings) = if launch.diagnostics.is_some() {
+            (None, Diagnostics::settings())
+        } else if launch.probe {
             (None, Settings::default())
         } else {
             let (store, settings) = Store::load(&launch.dir);
@@ -71,22 +100,30 @@ impl Companion {
             .expect("primary work area");
         let world = screen.world();
         let x = screen.start_x(settings.location);
-        let mut state = Pet::new(world, x, settings.mode, rand::random());
+        let seed = if launch.diagnostics.is_some() {
+            0xdefe7
+        } else {
+            rand::random()
+        };
+        let mut state = Pet::new(world, x, settings.mode, seed);
         if settings.location.is_some() {
             state.drop_at(x, 0., [0.; 2]);
         }
         let initial = (!launch.probe).then(|| screen.place(state.body));
         let desktop = Desktop::new(window, !launch.raw, initial, settings, false);
+        if launch.diagnostics.is_some() {
+            desktop.native.background();
+        }
         if launch.preferences {
             desktop.native.emit(Event::Preferences);
         }
-        cx.spawn(async move |this, cx| {
-            let mut delay = 16;
+        cx.spawn_in(window, async move |this, cx| {
+            let mut delay = Duration::from_millis(16);
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(delay))
-                    .await;
-                let Ok(next) = this.update(cx, |view, cx| view.tick(cx)) else {
+                cx.background_executor().timer(delay).await;
+                let Ok(Ok(next)) = cx.update(|window, cx| {
+                    this.update(cx, |view, cx| view.advance(window, cx, false))
+                }) else {
                     break;
                 };
                 delay = next;
@@ -95,6 +132,7 @@ impl Companion {
         .detach();
         let now = Instant::now();
         Self {
+            diagnostics: launch.diagnostics,
             session,
             voice: audio::Voice::default(),
             preferences: None,
@@ -109,10 +147,49 @@ impl Companion {
             store,
             check_screen: now,
             next_save: now + Duration::from_secs(1),
+            next_tick: now,
+            frame_pending: false,
+            vsync: false,
         }
     }
 
-    fn tick(&mut self, cx: &mut Context<Self>) -> u64 {
+    // Align movement with the compositor rather than racing it with an
+    // independent 15 ms timer. An occasional fallback tick also lets hidden
+    // windows process commands if the platform stops providing frames.
+    fn advance(&mut self, window: &mut Window, cx: &mut Context<Self>, frame: bool) -> Duration {
+        let now = Instant::now();
+        let fallback = Duration::from_millis(90);
+        if frame {
+            self.frame_pending = false;
+        } else if self.vsync && self.frame_pending && now.duration_since(self.last) < fallback {
+            return fallback;
+        }
+        if now + Duration::from_millis(3) >= self.next_tick {
+            let rate = self.tick(cx);
+            self.vsync = matches!(rate, Cadence::Motion | Cadence::Walk);
+            let period = rate.period();
+            self.next_tick = if self.vsync && now.duration_since(self.next_tick) < period / 2 {
+                self.next_tick + period
+            } else {
+                now + period
+            };
+        }
+        if self.vsync {
+            if !self.frame_pending {
+                self.frame_pending = true;
+                cx.on_next_frame(window, |view, window, cx| {
+                    view.advance(window, cx, true);
+                });
+            }
+            fallback
+        } else {
+            self.next_tick
+                .saturating_duration_since(Instant::now())
+                .max(Duration::from_millis(1))
+        }
+    }
+
+    fn tick(&mut self, cx: &mut Context<Self>) -> Cadence {
         let now = Instant::now();
         let dt = now.duration_since(self.last).as_secs_f32();
         self.last = now;
@@ -127,13 +204,13 @@ impl Companion {
         let events = std::mem::take(&mut *native.events.borrow_mut());
         if native.probe {
             if !native.visible() {
-                return 250;
+                return Cadence::Hidden;
             }
             self.rig.age += dt;
             self.rig.golden = native.golden.get();
             self.rig.held = if native.dragging() { 1. } else { 0. };
             cx.notify();
-            return 33;
+            return Cadence::Walk;
         }
         if let Some(h) = self.preferences
             && h.update(cx, |view, _, cx| view.refresh(cx)).is_err()
@@ -142,7 +219,11 @@ impl Companion {
         }
         let mut settings = native.settings.get();
         native.check_fullscreen(now, self.screen);
-        let cursor = cursor();
+        let cursor = if self.diagnostics.is_some() {
+            None
+        } else {
+            cursor()
+        };
         if now >= self.check_screen && !native.pressed() {
             let anchor = self.screen.location(self.state.body.x);
             if let Some(screen) = Screen::resolve(anchor, settings.zoom)
@@ -247,11 +328,15 @@ impl Companion {
                 layer.read(cx).hide();
             }
             self.save_if_due(now);
-            return 200;
+            return Cadence::Hidden;
         }
-        let local = cursor
-            .filter(|&p| self.screen.contains(p))
-            .map(|p| self.screen.local(p));
+        let local = if let Some(test) = &mut self.diagnostics {
+            test.drive(now, &mut self.state, &mut settings)
+        } else {
+            cursor
+                .filter(|&p| self.screen.contains(p))
+                .map(|p| self.screen.local(p))
+        };
         let ball_held = self
             .overlay
             .as_ref()
@@ -280,8 +365,9 @@ impl Companion {
             self.opening_overlay = true;
             let at = self.screen.place(self.state.body);
             let options = popup_options(cx);
+            let passive = self.diagnostics.is_some();
             let task = cx.open_window(options, move |window, cx| {
-                cx.new(|_| Overlay::new(window, at))
+                cx.new(|_| Overlay::new(window, at, passive))
             });
             cx.spawn(async move |this, cx| {
                 let entity = task.await.ok().and_then(|h| h.entity(cx).ok());
@@ -303,13 +389,13 @@ impl Companion {
         self.save_if_due(now);
         cx.notify();
         if self.state.ball.is_some() {
-            return 15;
+            return Cadence::Motion;
         }
         match self.state.action {
-            Action::Sleep if self.state.elapsed > 1. => 200,
-            Action::Sit | Action::Watch => 66,
-            Action::Walk => 32,
-            _ => 15,
+            Action::Sleep if self.state.elapsed > 1. => Cadence::Sleep,
+            Action::Sit | Action::Watch => Cadence::Idle,
+            Action::Walk => Cadence::Walk,
+            _ => Cadence::Motion,
         }
     }
 
@@ -357,6 +443,9 @@ fn paint(window: &mut Window, shape: &Shape, border: bool, scale: f32, origin: P
 
 impl Render for Companion {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        if let Some(test) = &mut self.diagnostics {
+            test.rendered();
+        }
         let frame = Frame::pose(&self.rig);
         let scale = self.desktop.prepare_frame(&frame, window);
         art(frame, scale)
@@ -378,17 +467,29 @@ fn art(frame: Frame, scale: f32) -> impl IntoElement {
 }
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let dir = args
+        .windows(2)
+        .find(|v| v[0] == "--data-dir")
+        .map(|v| PathBuf::from(&v[1]));
+    let diagnostics = if let Some(v) = args.windows(2).find(|v| v[0] == "--benchmark") {
+        let Some(ref dir) = dir else {
+            return;
+        };
+        let Ok(test) = Diagnostics::create(dir, &v[1].to_string_lossy()) else {
+            return;
+        };
+        Some(test)
+    } else {
+        None
+    };
     let launch = Launch {
         probe: args
             .iter()
             .any(|s| s == "--probe" || s == "--clip" || s == "--raw"),
         raw: args.iter().any(|s| s == "--raw"),
         preferences: args.iter().any(|s| s == "--settings"),
-        dir: args
-            .windows(2)
-            .find(|v| v[0] == "--data-dir")
-            .map(|v| PathBuf::from(&v[1]))
-            .unwrap_or_else(config::directory),
+        dir: dir.unwrap_or_else(config::directory),
+        diagnostics,
     };
     let session = if launch.probe {
         None

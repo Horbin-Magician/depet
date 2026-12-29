@@ -75,6 +75,7 @@ pub struct Native {
     last_click: Cell<Option<(Instant, [i32; 2])>>,
     rubbing: Cell<Option<(Instant, i32, i32, u8)>>,
     pub probe: bool,
+    background: Cell<bool>,
 }
 
 impl Native {
@@ -96,6 +97,7 @@ impl Native {
             last_click: Cell::default(),
             rubbing: Cell::default(),
             probe,
+            background: Cell::new(false),
         });
         // The subclass owns one strong reference until WM_NCDESTROY.
         let data = Rc::into_raw(state.clone());
@@ -133,6 +135,13 @@ impl Native {
     pub fn summon(&self) {
         unsafe {
             PostMessageW(self.hwnd, SUMMON, 0, 0);
+        }
+    }
+
+    pub fn background(&self) {
+        self.background.set(true);
+        unsafe {
+            PostMessageW(self.hwnd, APPLY, 1, 0);
         }
     }
 
@@ -280,6 +289,7 @@ impl Native {
     }
 
     fn set_pass(&self, enabled: bool) {
+        let enabled = enabled || self.background.get();
         let opacity = self.settings.get().opacity;
         unsafe {
             let original = GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32;
@@ -562,7 +572,9 @@ impl Native {
                     self.cancel();
                 }
                 self.set_pass(wp != 0);
-                let z = if self.settings.get().topmost {
+                let z = if self.background.get() {
+                    HWND_BOTTOM
+                } else if self.settings.get().topmost {
                     HWND_TOPMOST
                 } else {
                     HWND_NOTOPMOST

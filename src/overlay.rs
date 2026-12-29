@@ -24,9 +24,13 @@ pub struct Overlay {
 }
 
 impl Overlay {
-    pub fn new(window: &Window, at: Placement) -> Self {
+    pub fn new(window: &Window, at: Placement, passive: bool) -> Self {
+        let desktop = Desktop::new(window, true, Some(at), Settings::default(), true);
+        if passive {
+            desktop.native.background();
+        }
         Self {
-            desktop: Desktop::new(window, true, Some(at), Settings::default(), true),
+            desktop,
             sprite: Sprite::Heart,
         }
     }

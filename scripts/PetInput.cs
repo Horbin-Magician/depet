@@ -2,6 +2,19 @@
 using System;
 using System.Runtime.InteropServices;
 public static class PetInput {
+    // PROCESS_MEMORY_COUNTERS_EX2, available on the Windows 11 benchmark host.
+    [StructLayout(LayoutKind.Sequential)]
+    struct Memory {
+        public uint size, faults;
+        public UIntPtr peak, workingSet, peakPaged, paged, peakNonPaged, nonPaged,
+            pagefile, peakPagefile, privateBytes, privateWorkingSet;
+        public ulong sharedCommit;
+    }
+    [DllImport("kernel32")] static extern bool K32GetProcessMemoryInfo(IntPtr process,ref Memory mem,uint size);
+    public static ulong PrivateSet(IntPtr process) {
+        var m = new Memory {size=(uint)Marshal.SizeOf<Memory>()};
+        return K32GetProcessMemoryInfo(process, ref m, m.size) ? m.privateWorkingSet.ToUInt64() : 0;
+    }
     [StructLayout(LayoutKind.Sequential)]
     public struct Rect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)]
