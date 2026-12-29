@@ -142,7 +142,10 @@ impl Desktop {
             self.native.issue.set(None);
         }
         if self.clip {
-            let mask = Mask::from_bgra(image.as_bytes(0).unwrap(), side as usize);
+            let bgra = image.as_bytes(0).unwrap();
+            let effects = matches!(sprite, Sprite::Kitten(..))
+                && self.native.present_shadow(bgra, side as i32);
+            let mask = Mask::from_bgra(bgra, side as usize, effects);
             if self.mask.as_ref() != Some(&mask) {
                 let next = mask.region();
                 // SetWindowRgn transfers ownership only on success. Keep the

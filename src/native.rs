@@ -146,22 +146,15 @@ impl Native {
         }));
     }
 
-    pub fn update_shadow(&self, placement: Placement, bottom: i32) {
+    pub fn present_shadow(&self, bgra: &[u8], side: i32) -> bool {
         let Some(shadow) = &self.shadow else {
-            return;
+            return false;
         };
-        if self.dragging() || !self.visible() {
+        let Some(placement) = self.position().filter(|p| p.side == side && self.visible()) else {
             shadow.hide();
-        } else {
-            let settings = self.settings.get();
-            shadow.follow(
-                self.hwnd,
-                placement,
-                bottom,
-                settings.opacity,
-                settings.topmost && !self.background,
-            );
-        }
+            return true;
+        };
+        shadow.follow(self.hwnd, placement, self.settings.get().opacity, bgra)
     }
 
     pub fn summon(&self) {
@@ -558,7 +551,7 @@ impl Native {
                     self.emit(Event::Release {
                         cursor,
                         anchor: [
-                            x + (90. * scale).round() as i32,
+                            x + side / 2,
                             y + (crate::screen::FOOT * scale).round() as i32,
                         ],
                         velocity,

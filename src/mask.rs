@@ -12,7 +12,8 @@ pub struct Mask {
 }
 
 impl Mask {
-    pub fn from_bgra(bgra: &[u8], side: usize) -> Self {
+    pub fn from_bgra(bgra: &[u8], side: usize, separate_effects: bool) -> Self {
+        let visible = |p: &[u8; 4]| p[3] != 0 && !(separate_effects && crate::shadow::effect(p));
         assert!(side > 0 && side <= 4096 && bgra.len() == side * side * 4);
         let mut data = Vec::with_capacity(2 + side * 2);
         data.extend_from_slice(&[[0; 4]; 2]);
@@ -20,14 +21,14 @@ impl Mask {
         for (y, row) in bgra.as_chunks::<4>().0.chunks_exact(side).enumerate() {
             let mut x = 0;
             while x < side {
-                while x < side && row[x][3] == 0 {
+                while x < side && !visible(&row[x]) {
                     x += 1;
                 }
                 if x == side {
                     break;
                 }
                 let start = x;
-                while x < side && row[x][3] != 0 {
+                while x < side && visible(&row[x]) {
                     x += 1;
                 }
                 data.push([start as i32, y as i32, x as i32, y as i32 + 1]);
@@ -84,7 +85,7 @@ mod tests {
         for i in [0, 1, 3, 7, 9, 10, 15] {
             pixels[i * 4 + 3] = 64;
         }
-        let region = Mask::from_bgra(&pixels, 4).region();
+        let region = Mask::from_bgra(&pixels, 4, false).region();
         assert!(!region.is_null());
         for i in 0..16 {
             assert_eq!(
@@ -107,7 +108,7 @@ mod tests {
                 i as f32 * 1.4,
             );
             let bgra = gpu.draw(&mut buffer, &model, size).unwrap();
-            let region = Mask::from_bgra(&bgra, size as usize).region();
+            let region = Mask::from_bgra(&bgra, size as usize, false).region();
             assert!(!region.is_null());
             for (i, p) in bgra.as_chunks::<4>().0.iter().enumerate() {
                 let (x, y) = ((i as u32 % size) as i32, (i as u32 / size) as i32);

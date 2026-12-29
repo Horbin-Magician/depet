@@ -1,8 +1,10 @@
-//! A small, always click-through contact shadow. Keeping it off the pet's
-//! surface lets the alpha-derived hit region contain only the actual model.
+//! Present only Midnight's soft shadow and ambient halo in a click-through
+//! Windows layer. The shader renders both into the same frame as the body.
 use crate::screen::Placement;
-use depet::model::{FOOT, SIDE};
-use std::{cell::Cell, ptr};
+use std::{
+    cell::{Cell, RefCell},
+    ptr,
+};
 use windows_sys::{
     Win32::{
         Foundation::{HWND, POINT, SIZE},
@@ -12,29 +14,122 @@ use windows_sys::{
     w,
 };
 
-#[derive(Clone, Copy, PartialEq)]
-struct Patch {
-    width: i32,
-    height: i32,
-    alpha: u8,
+// Midnight's darkest solid colour is #050505. Only the two translucent
+// black effects have zero RGB in the composited shader output.
+pub fn effect(pixel: &[u8; 4]) -> bool {
+    pixel[0] == 0 && pixel[1] == 0 && pixel[2] == 0
 }
-#[derive(Clone, Copy, PartialEq)]
-struct State {
-    patch: Patch,
-    x: i32,
-    y: i32,
-    topmost: bool,
+
+struct Surface {
+    side: i32,
+    dc: HDC,
+    bitmap: HBITMAP,
+    old: HGDIOBJ,
+    pixels: *mut u32,
+}
+
+impl Surface {
+    fn new(side: i32) -> Option<Self> {
+        if !(1..=4096).contains(&side) {
+            return None;
+        }
+        let header = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: side,
+                biHeight: -side,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        unsafe {
+            let dc = CreateCompatibleDC(ptr::null_mut());
+            if dc.is_null() {
+                return None;
+            }
+            let mut pixels = ptr::null_mut();
+            let bitmap =
+                CreateDIBSection(dc, &header, DIB_RGB_COLORS, &mut pixels, ptr::null_mut(), 0);
+            if bitmap.is_null() || pixels.is_null() {
+                if !bitmap.is_null() {
+                    DeleteObject(bitmap);
+                }
+                DeleteDC(dc);
+                return None;
+            }
+            let old = SelectObject(dc, bitmap);
+            if old.is_null() {
+                DeleteObject(bitmap);
+                DeleteDC(dc);
+                return None;
+            }
+            Some(Self {
+                side,
+                dc,
+                bitmap,
+                old,
+                pixels: pixels.cast(),
+            })
+        }
+    }
+
+    fn draw(&mut self, hwnd: HWND, at: Placement, opacity: u8, bgra: &[u8]) -> bool {
+        let side = self.side;
+        if bgra.len() != 4 * (side * side) as usize {
+            return false;
+        }
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: (u16::from(opacity) * 255 / 100) as u8,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        // A top-down 32-bit section has exactly side*side pixels. Black
+        // needs no premultiplication. Clear body pixels to avoid double AA.
+        unsafe {
+            let dst = std::slice::from_raw_parts_mut(self.pixels, (side * side) as usize);
+            for (out, pixel) in dst.iter_mut().zip(bgra.as_chunks::<4>().0) {
+                *out = if effect(pixel) {
+                    u32::from(pixel[3]) << 24
+                } else {
+                    0
+                };
+            }
+            UpdateLayeredWindow(
+                hwnd,
+                ptr::null_mut(),
+                &POINT { x: at.x, y: at.y },
+                &SIZE { cx: side, cy: side },
+                self.dc,
+                &POINT::default(),
+                0,
+                &blend,
+                ULW_ALPHA,
+            ) != 0
+        }
+    }
+}
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.old);
+            DeleteObject(self.bitmap);
+            DeleteDC(self.dc);
+        }
+    }
 }
 
 pub struct Shadow {
     hwnd: HWND,
-    state: Cell<Option<State>>,
+    shown: Cell<bool>,
+    surface: RefCell<Option<Surface>>,
 }
 
 impl Shadow {
     pub fn new() -> Option<Self> {
-        // A built-in static class avoids a second application event handler.
-        // This window has no controls, owner, taskbar entry or keyboard input.
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOOLWINDOW,
@@ -53,143 +148,55 @@ impl Shadow {
         };
         (!hwnd.is_null()).then(|| Self {
             hwnd,
-            state: Cell::default(),
+            shown: Cell::new(false),
+            surface: RefCell::default(),
         })
     }
 
     pub fn hide(&self) {
-        if self.state.take().is_some() {
+        if self.shown.replace(false) {
             unsafe {
                 ShowWindow(self.hwnd, SW_HIDE);
             }
         }
     }
 
-    pub fn follow(&self, pet: HWND, p: Placement, bottom: i32, opacity: u8, topmost: bool) {
-        let scale = p.side as f32 / SIDE;
-        let altitude = ((bottom - p.y) as f32 / scale - FOOT).max(0.);
-        let distance = (altitude / 160.).min(1.);
-        let alpha = ((1. - distance).powi(2) * opacity as f32 * 2.55).round() as u8;
-        if alpha < 4 || p.side <= 0 {
+    pub fn follow(&self, pet: HWND, at: Placement, opacity: u8, bgra: &[u8]) -> bool {
+        let Ok(mut slot) = self.surface.try_borrow_mut() else {
+            return self.shown.get();
+        };
+        if slot.as_ref().is_none_or(|s| s.side != at.side) {
+            *slot = Surface::new(at.side);
+        }
+        let drawn = slot
+            .as_mut()
+            .is_some_and(|s| s.draw(self.hwnd, at, opacity, bgra));
+        drop(slot);
+        if !drawn {
             self.hide();
-            return;
+            return false;
         }
-        let width = (p.side as f32 * (0.78 - distance * 0.17)).round() as i32;
-        let height = (p.side as f32 * 0.14).round().max(2.) as i32;
-        let patch = Patch {
-            width,
-            height,
-            alpha,
-        };
-        let pos = State {
-            x: p.x + (p.side - width) / 2 + (scale * 3.).round() as i32,
-            y: bottom - height,
-            topmost,
-            patch,
-        };
-        let old = self.state.get();
-        if old == Some(pos) {
-            return;
-        }
-        if old.is_none_or(|s| s.patch != patch) && !self.paint(pos) {
-            self.hide();
-            return;
-        }
-        // Place it directly *behind* the pet, even when the pet is topmost.
-        // We never raise the pet or activate either window here.
         unsafe {
-            if SetWindowPos(
-                self.hwnd,
-                pet,
-                pos.x,
-                pos.y,
-                0,
-                0,
-                SWP_NOACTIVATE | SWP_NOSIZE | SWP_SHOWWINDOW,
-            ) != 0
-            {
-                self.state.set(Some(pos));
-            }
-        }
-    }
-
-    fn paint(&self, state: State) -> bool {
-        let Patch {
-            width,
-            height,
-            alpha,
-        } = state.patch;
-        let header = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width,
-                biHeight: -height,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: alpha,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-        };
-        unsafe {
-            let dc = CreateCompatibleDC(ptr::null_mut());
-            if dc.is_null() {
-                return false;
-            }
-            let mut pixels = ptr::null_mut();
-            let bmp =
-                CreateDIBSection(dc, &header, DIB_RGB_COLORS, &mut pixels, ptr::null_mut(), 0);
-            if bmp.is_null() {
-                DeleteDC(dc);
-                return false;
-            }
-            // Width is in physical pixels. A 32-bit top-down DIB has no
-            // padding and expects premultiplied components.
-            let output =
-                std::slice::from_raw_parts_mut(pixels.cast::<u32>(), (width * height) as usize);
-            for y in 0..height {
-                let dy = (y as f32 + 0.5) * 2. / height as f32 - 1.;
-                for x in 0..width {
-                    let dx = (x as f32 + 0.5) * 2. / width as f32 - 1.;
-                    let d = dx * dx + dy * dy;
-                    let a = ((1. - d).max(0.).powi(2) * 53. + (1. - d * 2.5).max(0.).powi(2) * 25.)
-                        .round() as u32;
-                    output[(y * width + x) as usize] =
-                        (a << 24) | ((a / 13) << 16) | ((a / 14) << 8) | (a / 6);
+            if !self.shown.get() || GetWindow(self.hwnd, GW_HWNDPREV) != pet {
+                if SetWindowPos(
+                    self.hwnd,
+                    pet,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                ) == 0
+                {
+                    self.hide();
+                    return false;
                 }
+                self.shown.set(true);
             }
-            let old = SelectObject(dc, bmp);
-            let ok = UpdateLayeredWindow(
-                self.hwnd,
-                ptr::null_mut(),
-                &POINT {
-                    x: state.x,
-                    y: state.y,
-                },
-                &SIZE {
-                    cx: width,
-                    cy: height,
-                },
-                dc,
-                &POINT::default(),
-                0,
-                &blend,
-                ULW_ALPHA,
-            );
-            SelectObject(dc, old);
-            DeleteObject(bmp);
-            DeleteDC(dc);
-            ok != 0
         }
+        true
     }
 }
-
 impl Drop for Shadow {
     fn drop(&mut self) {
         unsafe {
