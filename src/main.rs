@@ -514,12 +514,16 @@ impl Companion {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
                     title: Some("DePet · 偏好设置".into()),
+                    appears_transparent: true,
                     ..Default::default()
                 }),
+                app_owns_titlebar_drag: true,
                 is_resizable: false,
                 ..Default::default()
             };
             let task = cx.open_window(options, move |w, cx| {
+                #[cfg(target_os = "macos")]
+                w.set_native_titlebar_visibility(false);
                 desktop::show_preferences(w);
                 cx.new(|cx| Preferences::new(owner, graphics, w, cx))
             });

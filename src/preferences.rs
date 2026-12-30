@@ -1003,11 +1003,96 @@ impl Preferences {
     }
 }
 
+impl Preferences {
+    fn titlebar(&self, appearance: Appearance, cx: &mut Context<Self>) -> Div {
+        let drag = div()
+            .id("preferences-title")
+            .window_control_area(WindowControlArea::Drag)
+            .flex()
+            .flex_1()
+            .h_full()
+            .items_center()
+            .pl(px(16.))
+            .gap(px(10.))
+            .child(self.previews[appearance as usize].view(64.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(17.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("偏好设置"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(6.))
+                            .text_size(px(12.))
+                            .text_color(rgb(SUB))
+                            .child(
+                                div()
+                                    .font_family(LATIN_FONT)
+                                    .text_color(rgb(GOLD))
+                                    .child("DePet"),
+                            )
+                            .child(format!("·  {}", appearance.label())),
+                    ),
+            );
+        // Windows uses the drag hitbox directly. AppKit needs the mouse event.
+        #[cfg(target_os = "macos")]
+        let drag = drag.on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move());
+
+        let control = |id, label, glyph, hover| {
+            div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label)
+                .tab_index(0)
+                .size(px(32.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(9.))
+                .border_1()
+                .border_color(rgba(0))
+                .focus_visible(|d| d.border_color(rgb(TEXT)))
+                .cursor_pointer()
+                .font_family(LATIN_FONT)
+                .text_size(px(20.))
+                .text_color(rgb(SUB))
+                .hover(move |d| d.bg(rgb(hover)).text_color(rgb(TEXT)))
+                .child(glyph)
+        };
+        div()
+            .flex()
+            .items_center()
+            .h(px(84.))
+            .flex_shrink_0()
+            .pr(px(16.))
+            .child(drag)
+            .child(Self::button(cx, 50, "召回桌宠", Edit::Summon, false).bg(rgb(PANEL)))
+            .child(div().mx(px(12.)).w(px(1.)).h(px(18.)).bg(rgb(INSET)))
+            .child(
+                control("minimize", "最小化", "−", INSET)
+                    .on_click(|_, window, _| window.minimize_window()),
+            )
+            .child(
+                control("close", "关闭偏好设置", "×", 0xb93e50)
+                    .on_click(|_, window, _| window.remove_window()),
+            )
+    }
+}
+
 impl Render for Preferences {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.native.settings.get();
         let mut tabs = div()
             .flex()
+            .flex_shrink_0()
+            .mx(px(23.))
             .gap(px(5.))
             .bg(rgb(PANEL))
             .rounded(px(12.))
@@ -1075,7 +1160,6 @@ impl Render for Preferences {
             Page::Night => Self::night(s, cx),
         };
         let issue = self.native.issue.get();
-        let mascot = self.previews[s.appearance as usize].view(76.);
         div()
             .id("preferences")
             .track_focus(&self.focus)
@@ -1099,50 +1183,22 @@ impl Render for Preferences {
             .font_family(UI_FONT)
             .flex()
             .flex_col()
+            .child(self.titlebar(s.appearance, cx))
+            .child(tabs)
             .child(
                 div()
                     .id(("content", self.page as usize))
                     .flex_1()
+                    .min_h_0()
                     .overflow_y_scroll()
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .px(px(23.))
-                            .pt(px(10.))
+                            .pt(px(14.))
                             .pb(px(12.))
                             .gap(px(14.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(10.))
-                                    .child(mascot)
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .flex_1()
-                                            .child(
-                                                div()
-                                                    .font_family(LATIN_FONT)
-                                                    .text_size(px(26.))
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .child("DePet"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.))
-                                                    .text_color(rgb(SUB))
-                                                    .child(format!(
-                                                        "{}  ·  3D 桌宠",
-                                                        s.appearance.label()
-                                                    )),
-                                            ),
-                                    )
-                                    .child(Self::button(cx, 50, "召回桌宠", Edit::Summon, false)),
-                            )
-                            .child(tabs)
                             .when(
                                 matches!(
                                     self.page,
