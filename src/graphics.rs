@@ -1,7 +1,7 @@
 //! One GPU context for the pet, transient toy and preferences portrait.
 use crate::effects::Effects;
 use depet::{
-    config::Power,
+    config::{Appearance, Power},
     model::{Model, Renderer, SurfaceBuffer},
     rig::Rig,
 };
@@ -16,7 +16,7 @@ use windows::core::Result;
 pub enum Sprite<'a> {
     Kitten(&'a Rig, f32),
     Yarn(f32),
-    Portrait(f32),
+    Portrait(Appearance, f32),
 }
 
 pub struct Painted {
@@ -63,8 +63,8 @@ impl Pipeline {
                 model.yarn(spin);
                 1
             }
-            Sprite::Portrait(angle) => {
-                model.thumbnail(angle);
+            Sprite::Portrait(appearance, angle) => {
+                model.thumbnail(appearance, angle);
                 2
             }
         };

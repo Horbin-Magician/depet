@@ -46,14 +46,25 @@ fn compile_shader(out: &Path, source: &[u8], name: &str, entry: PCSTR, profile: 
     fs::write(out.join(name), bytes(&program.expect("shader program"))).unwrap();
 }
 
+// Resolve the local include before passing the same shader to FXC and Metal.
+// Neither runtime needs shader files on disk.
+fn character_source() -> String {
+    println!("cargo:rerun-if-changed=src/model/cat.hlsl");
+    println!("cargo:rerun-if-changed=src/model/westie.hlsl");
+    include_str!("src/model/cat.hlsl").replace(
+        r#"#include "westie.hlsl""#,
+        include_str!("src/model/westie.hlsl"),
+    )
+}
+
 #[cfg(windows)]
 fn main() {
     println!("cargo:rerun-if-changed=assets/depet.ico");
     println!("cargo:rerun-if-changed=Cargo.toml");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     println!("cargo:rerun-if-changed=src/model/lighting.hlsl");
-    println!("cargo:rerun-if-changed=src/model/cat.hlsl");
-    let cat = include_bytes!("src/model/cat.hlsl");
+    let source = character_source();
+    let cat = source.as_bytes();
     let props = include_bytes!("src/model/lighting.hlsl");
     // Match the original Windows shader entry points, profiles and compiler flags.
     compile_shader(&out, cat, "cat.vs", s!("vs"), s!("vs_4_0"));
@@ -118,11 +129,7 @@ END
 #[cfg(target_os = "macos")]
 fn main() {
     metal_source();
-    for source in [
-        "src/model/cat.hlsl",
-        "src/model/lighting.hlsl",
-        "src/macos/shaders.metal",
-    ] {
+    for source in ["src/model/lighting.hlsl", "src/macos/shaders.metal"] {
         println!("cargo:rerun-if-changed={source}");
     }
     let mut build = cc::Build::new();
@@ -151,7 +158,7 @@ fn main() {
 // Metal takes the same packed uniforms and bones as explicit arguments.
 #[cfg(target_os = "macos")]
 fn metal_source() {
-    let cat = include_str!("src/model/cat.hlsl");
+    let cat = character_source();
     let yarn = include_str!("src/model/lighting.hlsl");
     let template = include_str!("src/macos/shaders.metal");
     let structs = cat.split_once("cbuffer C0").unwrap().0;
@@ -163,6 +170,11 @@ fn metal_source() {
             "float4 shade(float2 at)",
             "float4 shade(float2 at, constant U& u, constant Prim* pr)",
         )
+        .replace(
+            "float4 westie(float2 at)",
+            "float4 westie(float2 at, constant U& u, constant Prim* pr)",
+        )
+        .replace("return westie(at);", "return westie(at, u, pr);")
         .replace("((float3)(1))", "float3(1)")
         .replace("((float3)(.33))", "float3(.33)")
         .replace("((float3)(.1))", "float3(.1)");

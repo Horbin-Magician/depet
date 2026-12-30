@@ -1,7 +1,10 @@
-//! Project Cat Cursor's default Midnight character into the two constant
-//! buffers consumed by the supplied cat.hlsl. See SOURCE.md for provenance.
+//! Project the shared rig and each character's features into the two
+//! constant buffers consumed by cat.hlsl. See SOURCE.md for provenance.
+#[path = "westie.rs"]
+mod westie;
 use crate::{
     behavior::Action,
+    config::Appearance,
     pose::{Pose, cos, sin},
     rig::{DEFAULT_SCALE, Rig},
 };
@@ -83,6 +86,10 @@ enum Part {
     Paw,
     Ear,
     Tail,
+    // 10 and 11 are accessory slots in cat.hlsl.
+    Muzzle = 12,
+    Nose,
+    Beard,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -122,6 +129,7 @@ impl Crop {
 /// effects use the same camera as the bones, including inspection orbits.
 #[derive(Clone, Copy)]
 pub struct Reaction {
+    pub appearance: Appearance,
     pub notice: Option<crate::timer::Notice>,
     pub action: Action,
     pub t: f32,
@@ -294,6 +302,7 @@ impl Frame {
     pub(super) fn pick(&self, [x, y]: [f32; 2]) -> crate::interaction::Zone {
         use crate::interaction::Zone;
         let point = vec2(x, 1. - y) / self.crop.scale(1.);
+        let westie = self.uniforms.p3[2] == westie::STYLE;
         let mut depth = f32::NEG_INFINITY;
         let mut nearest = f32::INFINITY;
         let mut zone = Zone::Head;
@@ -312,7 +321,11 @@ impl Frame {
                 let t = (along / len2).clamp(0., 1.);
                 (local - dir * t).length() - (ra + dr * t)
             };
-            let t = (local.dot(dir) / len2.max(0.001)).clamp(0., 1.);
+            let t = if westie && distance < 0. {
+                westie::surface_t(local, dir.extend(bz - az), ra, dr)
+            } else {
+                (local.dot(dir) / len2.max(0.001)).clamp(0., 1.)
+            };
             let off = local - dir * t;
             let r = ra + dr * t;
             let normal = off.extend((r * r - off.length_squared()).max(0.).sqrt());
@@ -343,6 +356,15 @@ impl Frame {
                         Zone::Head
                     }
                 }
+                i if i == Part::Nose as u8 => Zone::Nose,
+                i if i == Part::Beard as u8 => Zone::Chin,
+                i if i == Part::Muzzle as u8 => {
+                    if normal.dot(up) < -0.25 * r {
+                        Zone::Chin
+                    } else {
+                        Zone::Nose
+                    }
+                }
                 i if i == Part::Ear as u8 => Zone::Ear,
                 i if i == Part::Tail as u8 => Zone::Tail,
                 i if i == Part::Neck as u8 && normal.dot(up) < 0. => Zone::Chin,
@@ -355,13 +377,22 @@ impl Frame {
     }
 
     pub fn build(&mut self, rig: &Rig, orbit: f32, crop: Crop) {
-        let p = &rig.pose;
+        let westie = rig.appearance == Appearance::Westie;
+        let p = if westie {
+            &westie::pose(rig.pose, rig.heading, rig.age)
+        } else {
+            &rig.pose
+        };
         self.crop = crop;
         self.prims.clear();
         let mut b = Builder {
             camera: Camera::new(p, rig.yaw() + orbit, crop),
             prims: &mut self.prims,
         };
+        if westie && matches!(crop, Crop::Thumb) {
+            // Center the shorter silhouette without changing the desktop foot position.
+            b.camera.origin -= vec2(4., 9.);
+        }
         self.peek = if matches!(crop, Crop::Desktop) {
             rig.peek
         } else {
@@ -398,41 +429,52 @@ impl Frame {
             dorsal,
             whole,
         );
-        b.add(
-            (h(-1.5, 0., 2.), 18. * HEAD_SCALE),
-            (h(3., 0., -3.), 16. * HEAD_SCALE),
-            Part::Head,
-            8.,
-            up,
-            whole,
-        );
-        let back = p.ear_back;
-        for side in [1., -1.] {
-            let tall = (24. - 6. * back) * (1. - p.tuck * 0.55);
-            let mid = h(-2.5 - 4. * back, side * (11. + 2. * back), 9. + tall * 0.5);
-            let tip = h(-4. - 11. * back, side * (13. + 6. * back), 9. + tall);
+        let accessory = if westie {
+            // Share the projected highlight center across both nose volumes.
+            let nose = b.westie_head(h, up, forward, p);
+            b.camera.project(b.camera.world(nose)).extend(0.).to_array()
+        } else {
             b.add(
-                (h(-2., side * 9., 7.), 10.5),
-                (mid, 6.9),
-                Part::Ear,
-                6.,
-                forward,
-                [0., 0.5, side],
+                (h(-1.5, 0., 2.), 18. * HEAD_SCALE),
+                (h(3., 0., -3.), 16. * HEAD_SCALE),
+                Part::Head,
+                8.,
+                up,
+                whole,
             );
-            b.add(
-                (mid, 6.9),
-                (tip, 1.5 + p.tuck * 3.),
-                Part::Ear,
-                5.,
-                forward,
-                [0.5, 1., side],
-            );
-        }
+            let back = p.ear_back;
+            for side in [1., -1.] {
+                let tall = (24. - 6. * back) * (1. - p.tuck * 0.55);
+                let mid = h(-2.5 - 4. * back, side * (11. + 2. * back), 9. + tall * 0.5);
+                let tip = h(-4. - 11. * back, side * (13. + 6. * back), 9. + tall);
+                b.add(
+                    (h(-2., side * 9., 7.), 10.5),
+                    (mid, 6.9),
+                    Part::Ear,
+                    6.,
+                    forward,
+                    [0., 0.5, side],
+                );
+                b.add(
+                    (mid, 6.9),
+                    (tip, 1.5 + p.tuck * 3.),
+                    Part::Ear,
+                    5.,
+                    forward,
+                    [0.5, 1., side],
+                );
+            }
+            color(0xd8392f)
+        };
         b.leg(p.chest + vec3(0., 6., -3.), p.fl, true);
         b.leg(p.chest + vec3(0., -6., -3.), p.fr, true);
         b.leg(p.hip + vec3(-1., 7., -3.), p.hl, false);
         b.leg(p.hip + vec3(-1., -7., -3.), p.hr, false);
-        b.tail(p, rig.age);
+        if westie {
+            b.westie_tail(p, rig.age);
+        } else {
+            b.tail(p, rig.age);
+        }
 
         let camera = &b.camera;
         let center = camera.project(camera.world(h(1.2, 0., 0.)));
@@ -447,6 +489,7 @@ impl Frame {
             let t = ((p.fr.x - p.fl.x) / 12. + 0.5).clamp(0., 1.);
             let paw = flat(p.fl + (p.fr - p.fl) * t + vec3(5., 0., -4.));
             Some(Reaction {
+                appearance: rig.appearance,
                 notice: rig.notice,
                 action: rig.action,
                 t: rig.elapsed,
@@ -460,25 +503,40 @@ impl Frame {
         } else {
             None
         };
-        let fur = color(0x050505);
-        // Midnight is solid, with no visible nose, accessories or spinner.
+        let fur = color(if westie { 0xfffcf8 } else { 0x050505 });
         self.uniforms = Uniforms {
             view: [0., 0., b.prims.len() as f32, rig.age],
-            head_c: center.extend(19. * HEAD_SCALE).to_array(),
+            head_c: center
+                .extend(if westie { 22. } else { 19. * HEAD_SCALE })
+                .to_array(),
             head_f: camera.direction(forward).extend(0.).to_array(),
             head_l: camera.direction(left).extend(0.).to_array(),
             head_u: camera.direction(up).extend(0.).to_array(),
             fur,
-            fur2: color(0x2a2a2a),
-            eye: color(0xe5b437),
-            pupil: color(0x050505),
-            outline: color(0xfafaf7),
-            inner: color(0x161616),
-            line: fur.map(|v| v + (1. - v) * 0.26),
-            accessory: color(0xd8392f),
-            p1: [0., 3.4, rig.eyes as u8 as f32, p.eye_open],
-            p2: [p.mouth, -1., 0., 1.],
-            p3: [0.17 * rig.shadow, 0.68, 0., 0.],
+            fur2: color(if westie { 0xcdccd1 } else { 0x2a2a2a }),
+            eye: color(if westie { 0xeab443 } else { 0xe5b437 }),
+            pupil: color(if westie { 0x181419 } else { 0x050505 }),
+            outline: color(if westie { 0x50494c } else { 0xfafaf7 }),
+            inner: color(if westie { 0xdfafa0 } else { 0x161616 }),
+            line: if westie {
+                color(0x93827d)
+            } else {
+                fur.map(|v| v + (1. - v) * 0.26)
+            },
+            accessory,
+            p1: [
+                0.,
+                if westie { 4. } else { 3.4 },
+                rig.eyes as u8 as f32,
+                p.eye_open,
+            ],
+            p2: [p.mouth, -1., 0., if westie { 0.92 } else { 1. }],
+            p3: [
+                0.17 * rig.shadow,
+                if westie { 0.775 } else { 0.68 },
+                if westie { westie::STYLE } else { 0. },
+                0.,
+            ],
         };
     }
 
@@ -521,5 +579,96 @@ impl Frame {
             bounds[2] = bounds[2].min(side - inset).max(bounds[0]);
         }
         bounds
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::interaction::Zone;
+
+    #[test]
+    fn westie_preview_keeps_the_whole_silhouette_in_frame() {
+        let rig = Rig::still(Action::Watch, 0., crate::rig::WESTIE_HEADING)
+            .with_appearance(Appearance::Westie);
+        let mut frame = Frame::default();
+        for step in 0..72 {
+            frame.build(&rig, step as f32 * std::f32::consts::TAU / 72., Crop::Thumb);
+            assert!(frame.prims.len() <= CAPACITY);
+            let side = 1. / frame.crop.scale(1.);
+            for q in &frame.prims {
+                for [x, y, _, radius] in [q.a, q.b] {
+                    let margin = radius + frame.uniforms.p1[1];
+                    assert!(x.min(y).min(side - x).min(side - y) > margin, "step {step}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn westie_nose_clears_the_dome_and_both_beard_tips_respond_to_touch() {
+        let rig = Rig::still(Action::Watch, 0., -std::f32::consts::FRAC_PI_2)
+            .with_appearance(Appearance::Westie);
+        let mut frame = Frame::default();
+        frame.build(&rig, 0., Crop::Desktop);
+        let u = &frame.uniforms;
+        let center = Vec3::from_slice(&u.head_c);
+        let forward = Vec3::from_slice(&u.head_f);
+        let nose = Vec3::from_slice(&u.accessory);
+        let muzzle = frame
+            .prims
+            .iter()
+            .find(|q| q.info[0] == Part::Muzzle as u8 as f32)
+            .unwrap();
+        let snout = Vec3::from_slice(&muzzle.a);
+        assert!((nose - center).dot(forward) > u.head_c[3]);
+        assert!((nose - snout).dot(forward) < muzzle.a[3]);
+
+        // Probe the hanging fur below the head sphere on each side.
+        let up = Vec2::from_slice(&u.head_u);
+        let scale = frame.crop.scale(1.);
+        for side in [-1., 1.] {
+            let tip = frame
+                .prims
+                .iter()
+                .filter(|q| q.info[0] == Part::Beard as u8 as f32 && q.info[3] == side)
+                .map(|q| Vec2::from_slice(&q.b) - up * (q.b[3] * 0.7))
+                .min_by(|a, b| a.y.total_cmp(&b.y))
+                .unwrap();
+            assert!(tip.distance(center.truncate()) > u.head_c[3]);
+            assert_eq!(frame.pick([tip.x * scale, 1. - tip.y * scale]), Zone::Chin);
+        }
+    }
+
+    #[test]
+    fn westie_hit_zones_follow_the_visible_bones() {
+        let rig = Rig::still(Action::Watch, 0.3, -2.2).with_appearance(Appearance::Westie);
+        let mut frame = Frame::default();
+        for angle in [0., 0.4, -0.7] {
+            frame.build(&rig, angle, Crop::Desktop);
+            let scale = frame.crop.scale(1.);
+            for (part, zone) in [
+                (Part::Nose, Zone::Nose),
+                (Part::Beard, Zone::Chin),
+                (Part::Ear, Zone::Ear),
+                (Part::Tail, Zone::Tail),
+            ] {
+                // From the front, the body can completely hide the tail.
+                if angle > 0. && zone == Zone::Tail {
+                    continue;
+                }
+                assert!(
+                    frame
+                        .prims
+                        .iter()
+                        .filter(|q| q.info[0] == part as u8 as f32)
+                        .any(|q| {
+                            let at = [q.b[0] * scale, 1. - q.b[1] * scale];
+                            crate::model::Model::touch_zone(&rig, angle, at) == zone
+                        }),
+                    "{zone:?} at {angle}"
+                );
+            }
+        }
     }
 }

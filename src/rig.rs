@@ -2,17 +2,20 @@
 //! separate from the inspection camera so an orbit never twists the neck.
 use crate::{
     behavior::{Action, Pet, RUN_SPEED, WALK_SPEED},
+    config::Appearance,
     pose::{Eyes, Motion, Pose, cos, smooth, wrap},
 };
 use rand::Rng;
 use std::f32::consts::{PI, TAU};
 
 pub const DEFAULT_HEADING: f32 = -2.3;
+pub(crate) const WESTIE_HEADING: f32 = -2.48;
 /// Cat Cursor's initial 72% character size, independent of Windows DPI.
 pub const DEFAULT_SCALE: f32 = 0.72;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rig {
+    pub appearance: Appearance,
     pub(crate) pose: Pose,
     pub(crate) heading: f32,
     pub(crate) eyes: Eyes,
@@ -62,6 +65,7 @@ impl Rig {
             sway: 0.,
         };
         Self {
+            appearance: Appearance::default(),
             pose: motion.target(),
             heading,
             eyes: motion.eyes(),
@@ -85,6 +89,10 @@ impl Rig {
             twitch: 3.,
             spin: Self::spin(action, t),
         }
+    }
+    pub fn with_appearance(mut self, appearance: Appearance) -> Self {
+        self.appearance = appearance;
+        self
     }
     pub(crate) fn yaw(&self) -> f32 {
         self.heading + self.spin
@@ -156,6 +164,13 @@ impl Rig {
             }
             Purr | Held | Roll | Chase => self.heading,
             _ if self.resting < 0.35 && matches!(action, Watch | Sit) => self.heading,
+            Watch if self.appearance == Appearance::Westie => {
+                if cos(self.heading) <= 0. {
+                    WESTIE_HEADING
+                } else {
+                    -PI - WESTIE_HEADING
+                }
+            }
             _ if cos(self.heading) <= 0. => -2.35,
             _ => -0.8,
         };

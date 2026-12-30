@@ -4,9 +4,10 @@ use crate::{
     native::{Event, Native},
     startup,
 };
-use depet::config::{Mode, Power, Settings};
+use depet::config::{Appearance, Mode, Power, Settings};
 use depet::timer::{Command, Kind, Status};
 use std::time::Instant;
+mod appearance;
 mod timers;
 use gpui::{prelude::*, *};
 use std::rc::Rc;
@@ -51,6 +52,19 @@ const TEXT: u32 = 0xf9f6ed;
 const SUB: u32 = 0xb1b1c4;
 const GOLD: u32 = 0xffc458;
 
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    General,
+    Appearance,
+    Interaction,
+    Desktop,
+    Companion,
+    Timers,
+    System,
+    Territory,
+    Night,
+}
+
 #[derive(Clone, Copy)]
 enum Edit {
     PickTimer(Kind),
@@ -58,7 +72,8 @@ enum Edit {
     Minutes(Kind, i16),
     Interval(usize, i16),
     Reminder(usize),
-    Page(usize),
+    Page(Page),
+    Appearance(Appearance),
     Mode(Mode),
     Zoom(i32),
     Opacity(i32),
@@ -94,10 +109,10 @@ enum Edit {
 pub struct Preferences {
     graphics: Graphics,
     angle: Option<f32>,
-    portrait: Option<Arc<RenderImage>>,
+    previews: [appearance::Preview; Appearance::ALL.len()],
     native: Rc<Native>,
     focus: FocusHandle,
-    page: usize,
+    page: Page,
     startup: Option<bool>,
     last: Settings,
     quiet_minutes: u64,
@@ -119,12 +134,12 @@ impl Preferences {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         Self {
-            portrait: None,
+            previews: Default::default(),
             graphics,
             angle: None,
             native,
             focus,
-            page: 0,
+            page: Page::General,
             startup: startup::enabled().ok(),
             last,
             quiet_minutes: 0,
@@ -151,7 +166,7 @@ impl Preferences {
         {
             self.timer_kind = kind;
         }
-        let time_changed = self.page == 4 && self.status != status;
+        let time_changed = self.page == Page::Timers && self.status != status;
         self.status = status;
         if self.last != s
             || time_changed
@@ -256,6 +271,7 @@ impl Preferences {
                 self.native.wake_up();
                 return;
             }
+            Edit::Appearance(look) => s.appearance = look,
             Edit::Mode(mode) => s.select(mode),
             Edit::Zoom(step) => s.zoom = (s.zoom as i32 + step).clamp(50, 300) as u16,
             Edit::Opacity(step) => s.opacity = (s.opacity as i32 + step).clamp(30, 100) as u8,
@@ -523,11 +539,11 @@ impl Preferences {
         panel
     }
 
-    fn appearance(s: Settings, cx: &mut Context<Self>) -> Div {
+    fn general(s: Settings, cx: &mut Context<Self>) -> Div {
         Self::group(vec![
             Self::row(
                 "桌宠大小",
-                "100% 为 Midnight 默认大小",
+                "100% 为默认大小",
                 Self::stepper(
                     cx,
                     20,
@@ -549,20 +565,24 @@ impl Preferences {
             ),
             Self::row(
                 "始终置顶",
-                "让小猫显示在其他窗口上方",
+                "让桌宠显示在其他窗口上方",
                 Self::toggle(cx, 24, s.topmost, Edit::Top, "始终置顶"),
             ),
-            Self::row(
-                "3D 视角",
-                "按住 Shift 左右拖动猫身旋转",
-                div()
-                    .flex()
-                    .gap(px(6.))
-                    .child(Self::button(cx, 25, "回正", Edit::ResetView, false).px(px(12.)))
-                    .child(Self::button(cx, 26, "转一圈", Edit::Turn, false).px(px(12.)))
-                    .into_any_element(),
-            ),
+            Self::view_controls(cx),
         ])
+    }
+
+    fn view_controls(cx: &mut Context<Self>) -> Div {
+        Self::row(
+            "3D 视角",
+            "按住 Shift 左右拖动桌宠旋转",
+            div()
+                .flex()
+                .gap(px(6.))
+                .child(Self::button(cx, 25, "回正", Edit::ResetView, false).px(px(12.)))
+                .child(Self::button(cx, 26, "转一圈", Edit::Turn, false).px(px(12.)))
+                .into_any_element(),
+        )
     }
 
     fn interaction(s: Settings, cx: &mut Context<Self>) -> Div {
@@ -588,7 +608,10 @@ impl Preferences {
             ),
             Self::row(
                 "互动音效",
-                "单击喵叫，来回抚摸会呼噜",
+                match s.appearance {
+                    Appearance::Midnight => "单击喵叫，来回抚摸会呼噜",
+                    Appearance::Westie => "单击汪一声，来回抚摸会轻喘",
+                },
                 Self::toggle(cx, 35, s.audio, Edit::Audio, "互动音效"),
             ),
             Self::row(
@@ -665,7 +688,7 @@ impl Preferences {
                 } else {
                     "全屏宽度"
                 },
-                Edit::Page(7),
+                Edit::Page(Page::Territory),
                 false,
             )
             .into_any_element(),
@@ -718,7 +741,7 @@ impl Preferences {
             ("活动区左边界", "金色为可活动的区域", s.activity_range[0]),
             ("活动区右边界", "每次调整 5%", s.activity_range[1]),
             ("禁入带左边界", "红色区域内禁止活动", s.forbidden[0]),
-            ("禁入带右边界", "拖动小猫可以换到另一侧", s.forbidden[1]),
+            ("禁入带右边界", "拖动桌宠可以换到另一侧", s.forbidden[1]),
         ]
         .into_iter()
         .enumerate()
@@ -755,7 +778,13 @@ impl Preferences {
                     .items_center()
                     .justify_between()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("活动区域"))
-                    .child(Self::button(cx, 69, "返回桌面设置", Edit::Page(2), false)),
+                    .child(Self::button(
+                        cx,
+                        69,
+                        "返回桌面设置",
+                        Edit::Page(Page::Desktop),
+                        false,
+                    )),
             )
             .child(bar)
             .child(Self::group(rows))
@@ -766,14 +795,14 @@ impl Preferences {
         let hours = m.seconds / 3600;
         let minutes = m.seconds / 60 % 60;
         let title = if m.met == 0 {
-            "与 Midnight 的第一天".to_owned()
+            format!("与 {} 的第一天", s.appearance.label())
         } else {
             format!("相伴 {} 天    ·    {} 小时 {} 分钟", m.days, hours, minutes)
         };
         let detail = if !s.remember {
             "已暂停记忆。重新开启后继续累计。".to_owned()
         } else if m.met == 0 {
-            "小猫恢复活动后开始累计陪伴时间。".to_owned()
+            "桌宠恢复活动后开始累计陪伴时间。".to_owned()
         } else {
             let habit = match m.favorite_period() {
                 Some(0) => "习惯在凌晨和你玩",
@@ -819,7 +848,7 @@ impl Preferences {
                     cx,
                     94,
                     format!("{:02}:00 – {:02}:00", s.night_hours[0], s.night_hours[1]),
-                    Edit::Page(8),
+                    Edit::Page(Page::Night),
                     false,
                 )
                 .into_any_element(),
@@ -888,7 +917,13 @@ impl Preferences {
                     .items_center()
                     .justify_between()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("夜间时段"))
-                    .child(Self::button(cx, 89, "返回陪伴设置", Edit::Page(3), false)),
+                    .child(Self::button(
+                        cx,
+                        89,
+                        "返回陪伴设置",
+                        Edit::Page(Page::Companion),
+                        false,
+                    )),
             )
             .child(Self::group(vec![
                 Self::row("开始时间", "按整点调整", step(cx, 0)),
@@ -978,22 +1013,27 @@ impl Render for Preferences {
             .rounded(px(12.))
             .p(px(4.));
         let selected = match self.page {
-            7 => 2,
-            8 => 3,
-            p => p,
+            Page::Territory => Page::Desktop,
+            Page::Night => Page::Companion,
+            page => page,
         };
-        for (i, name) in ["常规", "互动", "桌面", "陪伴", "计时", "系统"]
-            .into_iter()
-            .enumerate()
-        {
+        for (page, name) in [
+            (Page::General, "常规"),
+            (Page::Appearance, "外观"),
+            (Page::Interaction, "互动"),
+            (Page::Desktop, "桌面"),
+            (Page::Companion, "陪伴"),
+            (Page::Timers, "计时"),
+            (Page::System, "系统"),
+        ] {
             tabs = tabs.child(
-                Self::button(cx, i, name, Edit::Page(i), false)
+                Self::button(cx, page as usize, name, Edit::Page(page), false)
                     .px_0()
                     .role(Role::Tab)
-                    .aria_selected(selected == i)
+                    .aria_selected(selected == page)
                     .flex_1()
-                    .bg(rgb(if selected == i { 0x414151 } else { PANEL }))
-                    .text_color(rgb(if selected == i { TEXT } else { SUB })),
+                    .bg(rgb(if selected == page { 0x414151 } else { PANEL }))
+                    .text_color(rgb(if selected == page { TEXT } else { SUB })),
             );
         }
         let mut modes = div().flex().gap(px(7.));
@@ -1022,38 +1062,20 @@ impl Render for Preferences {
         } else {
             hint.to_owned()
         };
+        self.update_previews(s.appearance, window);
         let controls = match self.page {
-            1 => Self::interaction(s, cx),
-            2 => Self::desktop(s, cx),
-            3 => self.companion(s, cx),
-            4 => self.timers(s, cx),
-            5 => self.system(s, cx),
-            7 => Self::territory(s, cx),
-            8 => Self::night(s, cx),
-            _ => Self::appearance(s, cx),
+            Page::General => Self::general(s, cx),
+            Page::Appearance => self.appearance(s.appearance, cx),
+            Page::Interaction => Self::interaction(s, cx),
+            Page::Desktop => Self::desktop(s, cx),
+            Page::Companion => self.companion(s, cx),
+            Page::Timers => self.timers(s, cx),
+            Page::System => self.system(s, cx),
+            Page::Territory => Self::territory(s, cx),
+            Page::Night => Self::night(s, cx),
         };
         let issue = self.native.issue.get();
-        let angle = self.native.orbit.borrow().angle();
-        if self.angle != Some(angle) {
-            self.angle = Some(angle);
-            if let Ok(new) =
-                self.graphics
-                    .paint(Sprite::Portrait(angle), 180, &mut Vec::new(), Power::Smooth)
-                && let Some(old) = self.portrait.replace(new.image)
-            {
-                let _ = window.drop_image(old);
-            }
-        }
-        let portrait = self.portrait.clone();
-        let mascot = canvas(
-            |_, _, _| (),
-            move |bounds, _, window, _| {
-                if let Some(image) = portrait {
-                    let _ = window.paint_image(bounds, bounds, Corners::default(), image, 0, false);
-                }
-            },
-        )
-        .size(px(76.));
+        let mascot = self.previews[s.appearance as usize].view(76.);
         div()
             .id("preferences")
             .track_focus(&self.focus)
@@ -1079,7 +1101,7 @@ impl Render for Preferences {
             .flex_col()
             .child(
                 div()
-                    .id(("content", self.page))
+                    .id(("content", self.page as usize))
                     .flex_1()
                     .overflow_y_scroll()
                     .child(
@@ -1112,34 +1134,46 @@ impl Render for Preferences {
                                                 div()
                                                     .text_size(px(12.))
                                                     .text_color(rgb(SUB))
-                                                    .child("Midnight  ·  3D 桌宠"),
+                                                    .child(format!(
+                                                        "{}  ·  3D 桌宠",
+                                                        s.appearance.label()
+                                                    )),
                                             ),
                                     )
                                     .child(Self::button(cx, 50, "召回桌宠", Edit::Summon, false)),
                             )
                             .child(tabs)
-                            .when(!matches!(self.page, 3 | 4 | 7 | 8), |d| {
-                                d.child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(9.))
-                                        .pt(px(4.))
-                                        .child(
-                                            div()
-                                                .text_size(px(13.))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child("活动模式"),
-                                        )
-                                        .child(modes)
-                                        .child(
-                                            div()
-                                                .text_color(rgb(SUB))
-                                                .text_size(px(12.))
-                                                .child(hint),
-                                        ),
-                                )
-                            })
+                            .when(
+                                matches!(
+                                    self.page,
+                                    Page::General
+                                        | Page::Interaction
+                                        | Page::Desktop
+                                        | Page::System
+                                ),
+                                |d| {
+                                    d.child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(9.))
+                                            .pt(px(4.))
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child("活动模式"),
+                                            )
+                                            .child(modes)
+                                            .child(
+                                                div()
+                                                    .text_color(rgb(SUB))
+                                                    .text_size(px(12.))
+                                                    .child(hint),
+                                            ),
+                                    )
+                                },
+                            )
                             .child(controls),
                     ),
             )

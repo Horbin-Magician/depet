@@ -1,7 +1,9 @@
 //! Make the packaged ICO, a transparent character card and an optional orbit.
 //! cargo run --release --example studio -- target/midnight --turn
+//! Add --westie to turn the Westie in its raised-paw preview pose.
 use depet::{
     behavior::Action,
+    config::Appearance,
     model::{Model, Renderer, SurfaceBuffer},
     rig::Rig,
 };
@@ -59,19 +61,36 @@ fn main() -> Result<()> {
     IcoEncoder::new(File::create(dir.join("depet.ico"))?).encode_images(&frames)?;
     cat.card();
     render(&cat, 434)?.save(dir.join("midnight.png"))?;
+    cat.thumbnail(Appearance::Westie, 0.);
+    render(&cat, 434)?.save(dir.join("westie.png"))?;
     if std::env::args_os().any(|a| a == "--turn") {
+        let westie = std::env::args_os().any(|a| a == "--westie");
+        let name = if westie {
+            "westie-turn.gif"
+        } else {
+            "turn.gif"
+        };
         let mut encoder =
-            GifEncoder::new_with_speed(BufWriter::new(File::create(dir.join("turn.gif"))?), 4);
+            GifEncoder::new_with_speed(BufWriter::new(File::create(dir.join(name))?), 4);
         encoder.set_repeat(Repeat::Infinite)?;
         let side = 392;
-        let backdrop = RgbaImage::from_pixel(side, side, Rgba([232, 232, 232, 255]));
+        let background = if westie {
+            [53, 71, 79, 255]
+        } else {
+            [232, 232, 232, 255]
+        };
+        let backdrop = RgbaImage::from_pixel(side, side, Rgba(background));
         // A fixed standing pose lets the orbit show exactly what moves
         // behind the head. Hold at either end of the 3.2-second turn.
         let rig = Rig::still(Action::Watch, 0.3, -2.2);
         for i in 0..100 {
             let t = ((i as f32 - 10.) / 80.).clamp(0., 1.);
             let yaw = TAU * t * t * (3. - 2. * t);
-            cat.studio(&rig, yaw);
+            if westie {
+                cat.thumbnail(Appearance::Westie, yaw);
+            } else {
+                cat.studio(&rig, yaw);
+            }
             let mut frame = backdrop.clone();
             overlay(&mut frame, &render(&cat, side)?, 0, 0);
             encoder.encode_frame(Frame::from_parts(

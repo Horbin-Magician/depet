@@ -160,7 +160,7 @@ static OSStatus hotkey(EventHandlerCallRef __unused next, EventRef event, void *
     if (!icon) icon = [NSImage imageWithSystemSymbolName:@"pawprint.fill" accessibilityDescription:@"DePet"];
     if (icon) _status.button.image = icon;
     else _status.button.title = @"猫";
-    _status.button.toolTip = @"DePet · Midnight";
+    _status.button.toolTip = @"DePet";
     _menu = [[NSMenu alloc] initWithTitle:@"DePet"];
     _menu.autoenablesItems = NO;
     [self add:@"摸摸它" tag:10 to:_menu];

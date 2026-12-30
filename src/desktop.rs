@@ -110,7 +110,10 @@ impl Desktop {
             return desktop;
         }
         let side = desktop.side(window);
-        desktop.update_image(Sprite::Kitten(&Rig::default(), 0.), side);
+        desktop.update_image(
+            Sprite::Kitten(&Rig::default().with_appearance(settings.appearance), 0.),
+            side,
+        );
         // Register the recovery entry and establish the region before showing.
         unsafe {
             SetWindowPos(
@@ -191,7 +194,7 @@ impl Desktop {
                 self.native.presented.get() == Some((*rig, angle)),
             ),
             Sprite::Yarn(spin) => (Some(FrameKey::Yarn(side, spin)), true),
-            Sprite::Portrait(_) => (None, false),
+            Sprite::Portrait(..) => (None, false),
         };
         if key.is_none() || key != self.frame || !same_pose {
             let previous = self.image.clone();

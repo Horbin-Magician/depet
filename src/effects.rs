@@ -2,6 +2,7 @@
 //! are composited using the rig's projected anchors, then excluded from input.
 use depet::{
     behavior::Action,
+    config::Appearance,
     model::Reaction,
     timer::{Cue, NOTICE_SECONDS},
 };
@@ -325,7 +326,7 @@ impl Drop for Runtime {
 }
 
 pub struct Effects {
-    meow: Option<Label>,
+    calls: Vec<(Appearance, Option<Label>)>,
     notices: Vec<(Cue, Option<Label>)>,
     // Declared last so the label is released before GDI+ shuts down.
     _runtime: Runtime,
@@ -342,33 +343,28 @@ impl Effects {
             return None;
         }
         let runtime = Runtime(token);
-        let meow = Label::new(
-            w!("喵！"),
-            &[
-                w!("Microsoft YaHei"),
-                w!("Microsoft YaHei UI"),
-                w!("Segoe UI"),
-            ],
-            23.,
-        );
+        let label = |value: &str, size| {
+            let text: Vec<u16> = value.encode_utf16().chain([0]).collect();
+            Label::new(
+                text.as_ptr(),
+                &[
+                    w!("Microsoft YaHei"),
+                    w!("Microsoft YaHei UI"),
+                    w!("Segoe UI"),
+                ],
+                size,
+            )
+        };
+        let calls = Appearance::ALL
+            .into_iter()
+            .map(|look| (look, label(look.call(), 23.)))
+            .collect();
         let notices = Cue::ALL
             .into_iter()
-            .map(|cue| {
-                let text: Vec<u16> = cue.label().encode_utf16().chain([0]).collect();
-                let label = Label::new(
-                    text.as_ptr(),
-                    &[
-                        w!("Microsoft YaHei"),
-                        w!("Microsoft YaHei UI"),
-                        w!("Segoe UI"),
-                    ],
-                    17.,
-                );
-                (cue, label)
-            })
+            .map(|cue| (cue, label(cue.label(), 17.)))
             .collect();
         Some(Self {
-            meow,
+            calls,
             notices,
             _runtime: runtime,
         })
@@ -425,7 +421,15 @@ impl Effects {
                 g.notice(r, label, n.age);
             } else {
                 match r.action {
-                    Action::Meow => g.meow(r, self.meow.as_ref()?),
+                    Action::Meow => {
+                        let label = self
+                            .calls
+                            .iter()
+                            .find(|(look, _)| *look == r.appearance)?
+                            .1
+                            .as_ref()?;
+                        g.meow(r, label);
+                    }
                     Action::Purr => g.purr(r),
                     Action::Sleep => g.sleep(r),
                     Action::Bat => g.tap(r),

@@ -15,6 +15,33 @@ const VERSION: u32 = 2;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum Appearance {
+    Westie,
+    #[default]
+    #[serde(other)]
+    Midnight,
+}
+
+impl Appearance {
+    pub const ALL: [Self; 2] = [Self::Midnight, Self::Westie];
+
+    pub fn call(self) -> &'static str {
+        match self {
+            Self::Midnight => "喵！",
+            Self::Westie => "汪！",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Midnight => "Midnight",
+            Self::Westie => "西高地",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Power {
     #[default]
     Auto,
@@ -49,6 +76,7 @@ impl Mode {
 pub struct Settings {
     pub version: u32,
     pub mode: Mode,
+    pub appearance: Appearance,
     pub power: Power,
     pub previous_mode: Mode,
     pub zoom: u16,
@@ -85,6 +113,7 @@ impl Default for Settings {
         Self {
             version: VERSION,
             mode: Mode::Free,
+            appearance: Appearance::default(),
             power: Power::Auto,
             previous_mode: Mode::Free,
             zoom: 100,
@@ -462,11 +491,13 @@ mod tests {
         assert_eq!(s.version, VERSION);
         assert_eq!(s.location, Some([-224, 550]));
         assert_eq!(s.power, Power::Auto);
+        assert_eq!(s.appearance, Appearance::Midnight);
         assert_eq!(s.timers.intervals, [0; 3]);
         s.memory.met = 20261215;
         s.memory.seconds = 5310;
         s.memory.bond = 799;
         s.power = Power::Eco;
+        s.appearance = Appearance::Westie;
         s.timers.focus = 50;
         store.save(s).unwrap();
         let bytes = fs::read_to_string(&redundant).unwrap();

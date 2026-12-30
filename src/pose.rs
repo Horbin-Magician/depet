@@ -51,6 +51,8 @@ pub(crate) struct Pose {
     pub chest_r: f32,
     pub eye_open: f32,
     pub mouth: f32,
+    pub attention: f32,
+    pub pant: f32,
     pub tuck: f32,
     pub squash: f32,
     pub tail_wave: f32,
@@ -123,6 +125,17 @@ impl Motion {
             sway,
         } = self;
         let mut p = Pose::rest();
+        // These weights let the Westie ease out of its paw lift and pant
+        // through the same springs as the other channels.
+        p.attention = if action == Watch { 1. } else { 0. };
+        p.pant = if matches!(
+            action,
+            Watch | Sit | Walk | Run | Tilt | Hello | Meow | Purr | Reach | Nuzzle
+        ) {
+            1.
+        } else {
+            0.
+        };
         match action {
             Watch | Purr | Meow | Bat | Land => {
                 let breathe = sin(time * 2.4);
@@ -690,6 +703,7 @@ impl Pose {
             head_yaw:0.8,0.6; head_pitch:0.8,0.5; head_roll:0.7,0.5; ear_back:0.95,0.35;
             tail_up:0.55,0.75; tail_curl:0.42,0.7; tail_side:0.5,0.5; tail_side_curl:0.4,0.55;
             roll_x:0.8,0.8; roll_y:0.8,1.; lift:1.,0.8; hip_r:1.,0.6; chest_r:1.,0.6;
+            attention:0.72,1.; pant:0.7,1.;
             eye_open:2.,1.; mouth:1.4,0.7; tuck:1.2,1.; squash:0.9,0.34; tail_wave:0.6,1.;
         }
         if motion.action == Roll {

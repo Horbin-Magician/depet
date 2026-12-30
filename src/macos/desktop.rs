@@ -61,7 +61,7 @@ impl Desktop {
             || match sprite {
                 Sprite::Kitten(rig, yaw) => self.native.presented.get() != Some((*rig, yaw)),
                 Sprite::Yarn(spin) => self.spin != Some(spin),
-                Sprite::Portrait(_) => true,
+                Sprite::Portrait(..) => true,
             };
         if changed {
             let power = self.native.settings.get().power;
@@ -76,7 +76,7 @@ impl Desktop {
                 match sprite {
                     Sprite::Kitten(rig, yaw) => self.native.presented.set(Some((*rig, yaw))),
                     Sprite::Yarn(spin) => self.spin = Some(spin),
-                    Sprite::Portrait(_) => {}
+                    Sprite::Portrait(..) => {}
                 }
                 if let Some(old) = self.image.replace(frame.image) {
                     let _ = window.drop_image(old);

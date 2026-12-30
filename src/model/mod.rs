@@ -1,4 +1,4 @@
-//! Midnight uses projected 3D bones. Toys use a separate indexed mesh pass.
+//! Both pets use projected 3D bones. Toys use a separate indexed mesh pass.
 #[cfg_attr(target_os = "macos", path = "../macos/renderer.rs")]
 mod gpu;
 mod midnight;
@@ -39,8 +39,12 @@ impl Model {
         self.cat.build(rig, orbit, Crop::Studio);
     }
 
-    pub fn thumbnail(&mut self, orbit: f32) {
-        let rig = Rig::still(Action::Watch, 0., -2.2);
+    pub fn thumbnail(&mut self, appearance: crate::config::Appearance, orbit: f32) {
+        let heading = match appearance {
+            crate::config::Appearance::Midnight => -2.2,
+            crate::config::Appearance::Westie => crate::rig::WESTIE_HEADING,
+        };
+        let rig = Rig::still(Action::Watch, 0., heading).with_appearance(appearance);
         self.cat.build(&rig, orbit, Crop::Thumb);
     }
 
@@ -83,5 +87,49 @@ impl Renderer {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Appearance;
+
+    #[test]
+    fn swapping_appearance_refreshes_the_coat_on_the_same_surface() {
+        #[cfg(windows)]
+        let mut renderer = Renderer::software().unwrap();
+        #[cfg(target_os = "macos")]
+        let mut renderer = Renderer::new().unwrap();
+        let mut surface = SurfaceBuffer::default();
+        let mut model = Model::default();
+        let mut preview = |appearance| {
+            model.thumbnail(appearance, 0.);
+            renderer.draw(&mut surface, &model, 180).unwrap()
+        };
+        let cat = preview(Appearance::Midnight);
+        let dog = preview(Appearance::Westie);
+        assert!(cat == preview(Appearance::Midnight));
+        let whites = |pixels: &[u8]| {
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[3] == 255 && p[..3].iter().all(|&c| c > 200))
+                .count()
+        };
+        assert!(whites(&dog) > whites(&cat) * 2);
+        let has_tongue = |pixels: &[u8]| {
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|&[b, g, r, a]| a == 255 && r > 200 && g < 175 && b > 80 && b < 190)
+        };
+        assert!(has_tongue(&dog));
+        let sleeping = Rig::still(Action::Sleep, 2., -2.3).with_appearance(Appearance::Westie);
+        model.kitten(&sleeping, 0.);
+        let rest = renderer.draw(&mut surface, &model, 180).unwrap();
+        assert!(!has_tongue(&rest));
     }
 }

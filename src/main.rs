@@ -209,7 +209,7 @@ impl Companion {
             opening_prefs: false,
             overlay: None,
             opening_overlay: false,
-            rig: rig::Rig::default(),
+            rig: rig::Rig::default().with_appearance(settings.appearance),
             state,
             last: now,
             desktop,
@@ -453,6 +453,7 @@ impl Companion {
         if !self.voice.update(self.state.sound.take(), effective) {
             native.issue.set(Some("音效播放失败，请检查音频设备"));
         }
+        self.rig.appearance = settings.appearance;
         self.rig.update(&self.state, anim_dt.min(0.16));
         self.rig.notice =
             notice.filter(|_| !matches!(self.state.action, Action::Held | Action::Peek));

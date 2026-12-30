@@ -111,12 +111,12 @@ impl Preferences {
         }
         let detail = match (running, self.status.completed) {
             (None, Some(Kind::Focus)) if kind == Kind::Break => {
-                "专注完成。提示期间可点击猫身开始休息。"
+                "专注完成。提示期间可点击桌宠开始休息。"
             }
             (None, Some(Kind::Break)) if kind == Kind::Focus => "休息结束。可以开始下一轮专注。",
             (None, Some(Kind::Countdown)) if kind == Kind::Countdown => "倒计时结束。",
-            _ if kind == Kind::Focus => "专注时小猫安静趴下，结束后可点击猫身开始休息。",
-            _ if kind == Kind::Break => "休息结束后点击猫身，可开始下一轮专注。",
+            _ if kind == Kind::Focus => "专注时桌宠安静趴下，结束后可点击桌宠开始休息。",
+            _ if kind == Kind::Break => "休息结束后点击桌宠，可开始下一轮专注。",
             _ => "每次调整 1 分钟。关闭设置后计时继续。",
         };
         card = card.child(div().text_size(px(12.)).text_color(rgb(SUB)).child(detail));

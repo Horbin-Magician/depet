@@ -39,7 +39,7 @@ impl Effects {
             (0, alpha, n.cue.label())
         } else {
             match r.action {
-                Action::Meow => (1, r.t, "喵！"),
+                Action::Meow => (1, r.t, r.appearance.call()),
                 Action::Sleep if r.t > 1.2 => (2, r.t, "Z"),
                 Action::Purr => (3, r.t, ""),
                 Action::Bat if (0.09..0.39).contains(&r.t) => (4, r.t, ""),

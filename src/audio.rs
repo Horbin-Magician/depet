@@ -1,7 +1,7 @@
 //! Offline foley. Scale local signed PCM samples, never the system mixer.
 use depet::{
     behavior::Sound,
-    config::{Mode, Settings},
+    config::{Appearance, Mode, Settings},
 };
 #[cfg(windows)]
 use std::ptr;
@@ -20,11 +20,14 @@ pub struct Voice {
     active: Option<Vec<u8>>,
 }
 
-fn clip(sound: Sound, percent: u8) -> Vec<u8> {
-    let mut wav = match sound {
-        Sound::Mew => include_bytes!("../assets/mew.wav").to_vec(),
-        Sound::Purr => include_bytes!("../assets/purr.wav").to_vec(),
+fn clip(look: Appearance, sound: Sound, percent: u8) -> Vec<u8> {
+    let source: &[u8] = match (look, sound) {
+        (Appearance::Midnight, Sound::Mew) => include_bytes!("../assets/mew.wav"),
+        (Appearance::Midnight, Sound::Purr) => include_bytes!("../assets/purr.wav"),
+        (Appearance::Westie, Sound::Mew) => include_bytes!("../assets/woof.wav"),
+        (Appearance::Westie, Sound::Purr) => include_bytes!("../assets/pant.wav"),
     };
+    let mut wav = source.to_vec();
     for bytes in wav[44..].as_chunks_mut::<2>().0 {
         let sample = i16::from_le_bytes(*bytes);
         let scaled = sample as i32 * percent.min(100) as i32 / 100;
@@ -51,7 +54,7 @@ impl Voice {
             self.stop();
         } else if let Some(sound) = event {
             self.stop();
-            let wav = clip(sound, settings.volume);
+            let wav = clip(settings.appearance, sound, settings.volume);
             #[cfg(target_os = "macos")]
             let ok = unsafe { i32::from(depet_play_sound(wav.as_ptr(), wav.len())) };
             #[cfg(windows)]
@@ -83,16 +86,22 @@ mod tests {
     #[test]
     fn clips_have_canonical_pcm_headers_and_local_gain() {
         for s in [Sound::Mew, Sound::Purr] {
-            let (full, muted) = (clip(s, 100), clip(s, 0));
-            assert_eq!(&full[..44], &muted[..44]);
-            assert_eq!(&full[..4], b"RIFF");
-            assert_eq!(&full[36..40], b"data");
-            assert_eq!(
-                full.len() - 44,
-                u32::from_le_bytes(full[40..44].try_into().unwrap()) as usize
+            assert_ne!(
+                clip(Appearance::Midnight, s, 100),
+                clip(Appearance::Westie, s, 100)
             );
-            assert!(muted[44..].iter().all(|b| *b == 0));
-            assert!(full[44..].iter().any(|b| *b != 0));
+            for look in Appearance::ALL {
+                let (full, muted) = (clip(look, s, 100), clip(look, s, 0));
+                assert_eq!(&full[..44], &muted[..44]);
+                assert_eq!(&full[..4], b"RIFF");
+                assert_eq!(&full[36..40], b"data");
+                assert_eq!(
+                    full.len() - 44,
+                    u32::from_le_bytes(full[40..44].try_into().unwrap()) as usize
+                );
+                assert!(muted[44..].iter().all(|b| *b == 0));
+                assert!(full[44..].iter().any(|b| *b != 0));
+            }
         }
     }
 }
