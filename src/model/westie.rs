@@ -6,6 +6,53 @@ use glam::{Vec2, Vec3, vec3};
 pub(super) const STYLE: f32 = 5.;
 pub(super) const BORDER: f32 = 3.85;
 
+// An ear is a flattened taper. Stretch the camera ray's coordinate
+// frame so that the ordinary circular cone intersection applies. Share
+// the coefficients with picking so a click on the rim hits the ear.
+#[derive(Clone, Copy)]
+pub(super) struct EarSpace {
+    n: Vec2,
+    stretch: f32,
+    shear: f32,
+    depth: f32,
+}
+
+impl EarSpace {
+    fn new(normal: Vec3) -> Self {
+        // Half the thickness in the direction normal to the ear flap.
+        let depth = (1. + 3. * normal.z * normal.z).sqrt();
+        Self {
+            n: normal.truncate(),
+            stretch: 3. / (depth * (depth + 2.)),
+            shear: 3. * normal.z / (depth * depth),
+            depth,
+        }
+    }
+
+    pub(super) fn for_prim(q: &super::Prim) -> Self {
+        Self {
+            n: Vec2::from_slice(&q.up),
+            stretch: q.info[1],
+            shear: q.info[2],
+            depth: q.info[3].abs(),
+        }
+    }
+
+    pub(super) fn flat(self, xy: Vec2) -> Vec2 {
+        xy + self.n * (self.stretch * self.n.dot(xy))
+    }
+
+    pub(super) fn project(self, axis: Vec3) -> Vec3 {
+        let xy = axis.truncate();
+        self.flat(xy)
+            .extend((axis.z + self.shear * self.n.dot(xy)) * self.depth)
+    }
+
+    pub(super) fn restore(self, xy: Vec2, z: f32) -> f32 {
+        z / self.depth - self.shear * self.n.dot(xy)
+    }
+}
+
 // Match coatSurface in westie.hlsl when picking through overlapping
 // volumes. Maximize depth over the spheres of a linearly tapered bone.
 pub(super) fn surface_t(v: Vec2, axis: Vec3, radius: f32, dr: f32) -> f32 {
@@ -92,7 +139,8 @@ impl Builder<'_> {
     }
 
     pub(super) fn westie_legs(&mut self, p: &Pose) {
-        for (paw, front) in [(p.fl, true), (p.fr, true), (p.hl, false), (p.hr, false)] {
+        for (i, paw) in [p.fl, p.fr, p.hl, p.hr].into_iter().enumerate() {
+            let front = i < 2;
             let side = paw.y.signum();
             let offer = if front {
                 (-side * p.paw_turn).clamp(0., 1.)
@@ -114,49 +162,58 @@ impl Builder<'_> {
                     Part::HindLow,
                 )
             };
-            let bend = if front { -2.7 - offer * 4. } else { 4.6 };
-            let knee = root.lerp(paw, 0.51) + vec3(bend, side * 0.9, -9. * offer);
+            // Shade each leg as a unit from the side of the torso it
+            // grows out of. Swinging the toes up should not make the
+            // far leg flash white as it crosses behind the other one.
+            let flank = vec3(if front { 0.58 } else { -0.58 }, side, 0.);
+            let facing = self.camera.direction(flank).z + 0.76 * offer;
+            let step = p.toe_pitch[i];
+            let bend = if front {
+                -2.7 - offer * 2.1 - 6.2 * step.abs()
+            } else {
+                4.6 + 5.1 * step.abs()
+            };
+            let knee = root.lerp(paw, 0.51) + vec3(bend, side * 0.9, -13.8 * offer);
             // Turn the underside of the offered foot towards the viewer.
             // The pad is painted in this frame, including during an orbit.
-            let pitch = 1.86 * offer;
+            let pitch = 1.86 * offer + step;
             let yaw = -side * 0.87 * offer;
             let along = vec3(cos(yaw), sin(yaw), 0.);
             let up = Vec3::Z * cos(pitch) - along * sin(pitch);
             let foot = paw + (along * cos(pitch) + Vec3::Z * sin(pitch)) * 4.2;
-            self.add(
-                (root, radius),
-                (knee, 6.9),
-                upper,
-                5.,
-                Vec3::Z,
-                [0., 0.5, 0.],
-            );
-            self.add((knee, 6.9), (paw, 6.15), lower, 3., Vec3::Z, [0.5, 1., 0.]);
+            let shade = [facing, 0., 0.];
+            self.add((root, radius), (knee, 6.9), upper, 5., Vec3::Z, shade);
+            // The wrist joins inside the heel. A larger end cap there
+            // would cover the lower half of the pad when the paw turns.
+            let heel = 6.45;
+            let wrist = heel - 0.30 - 0.48 * offer;
+            self.add((knee, 7.03), (paw, wrist), lower, 3., Vec3::Z, shade);
             let height = self.camera.world(paw).z;
             self.add(
-                (paw, 6.45),
+                (paw, heel),
                 (foot, 6.55),
                 Part::Paw,
                 2.,
                 up,
-                [0., 1., height],
+                [facing, 0., height],
             );
         }
     }
 
-    pub(super) fn westie_tail(&mut self, p: &Pose, time: f32) {
+    pub(super) fn westie_tail(&mut self, p: &Pose) {
         // A carrot, widest at the root. The tip follows the hips by a
         // fraction of a beat, even when the tail points straight up.
         const N: usize = 6;
         let mut point = p.hip + p.tail_base;
         let raised = p.tail_up.clamp(0., 1.);
-        let length = (26. - 12. * p.tuck) / N as f32;
+        let length = (22.7 - 10. * p.tuck) / N as f32;
         let radius = |t: f32| 6.45 - 2.25 * t - 1.85 * t * t;
         for i in 0..N {
             let t = i as f32 / N as f32;
             let end = (i + 1) as f32 / N as f32;
             let elevation = p.tail_up.min(1.48) + (t - 0.4) * 0.31 * raised;
-            let swing = p.tail_side + p.tail_wave * sin(time * 14.2 - 0.96 * t);
+            let delay = 0.96 * t;
+            let swing = p.tail_side + p.wag.x * cos(delay) - p.wag.y * sin(delay);
             let dir = vec3(-cos(elevation), 0., sin(elevation));
             let axis = vec3(dir.x * cos(swing), sin(swing), dir.z * cos(swing));
             let mut next = point + axis * length;
@@ -180,30 +237,54 @@ impl Builder<'_> {
         // Anchor both ends to the spine so the fringe folds with a bow.
         let spine = (p.chest - p.hip).normalize();
         let side = dorsal.cross(spine);
+        let skirt = (p.hip.z.min(p.chest.z) - 14.).clamp(0., 4.1);
         for sign in [-1., 1.] {
             let flank = side * sign;
             let facing = self.camera.direction(flank).z;
-            for (t, sweep, depth) in [(0.48, 10.8, 11.), (0.79, 10.2, 12.1)] {
-                let base = p.hip.lerp(p.chest, t) + flank * 7.2;
-                let tip = base + flank * 2. - spine * sweep - dorsal * depth;
+            for (t, sweep, length) in [(0.43, 8.7, 11.8), (0.65, 7.2, 12.9), (0.88, 8.8, 11.5)] {
+                let base = p.hip.lerp(p.chest, t) + flank * 8.3;
+                let tip = base + flank * 3.4 - spine * sweep - dorsal * (length + skirt);
                 self.add(
-                    (base, 8.4),
-                    (tip, 2.1),
+                    (base, 7.6),
+                    (tip, 1.61),
                     Part::Body,
-                    3.,
+                    2.6,
                     dorsal,
                     [t, facing, sign],
                 );
             }
-            let base = p.chest + flank * 5. + spine * 5.;
-            let tip = base + spine * 5. - dorsal * 11.;
+            // Shorter locks turn around the rump, breaking up the outline
+            // even when the dog is walking directly away from the camera.
+            let haunch = self.camera.direction(flank * 0.77 - spine * 0.64).z;
+            for (f, l, length) in [(-11.55, 11.8, 4.35), (-7.4, 15., 9.35)] {
+                self.add(
+                    (p.hip - spine * 3.7 + flank * 7.1, 8.5),
+                    (p.hip + spine * f + flank * l - dorsal * length, 1.73),
+                    Part::Body,
+                    3.1,
+                    dorsal,
+                    [-1., haunch, sign],
+                );
+            }
+            let bib = self.camera.direction(flank * 0.69 + spine * 0.72).z;
             self.add(
-                (base, 9.6),
-                (tip, 2.15),
+                (p.chest + flank * 5.4 + spine * 5.4, 9.55),
+                (
+                    p.chest + spine * 13.25 + flank * 6.1 - dorsal * (9.45 + skirt),
+                    1.95,
+                ),
                 Part::Neck,
-                2.8,
+                2.3,
                 dorsal,
-                [0., facing, sign],
+                [0., bib, sign],
+            );
+            self.add(
+                (p.chest + flank * 8.6 + dorsal * 1.8, 7.4),
+                (p.chest + flank * 14.6 - spine * 6.1 - dorsal * 9.3, 1.54),
+                Part::Neck,
+                2.2,
+                dorsal,
+                [-1., facing, sign],
             );
         }
     }
@@ -216,136 +297,145 @@ impl Builder<'_> {
         p: &Pose,
     ) -> Vec3 {
         use Part::{Beard, Head};
+        let jaw = p.mouth.clamp(0., 1.);
+        // Skin and hair roots follow the head rigidly. The crown, longer
+        // cheek hair and beard have progressively more freedom at the tips.
+        let sweep = |f, l, z, loose: f32| {
+            let sway = p.ruff * loose;
+            h(f, l + sway.x - z * sway.z, z + sway.y + l * sway.z)
+        };
         let whole = [0., 1., 0.];
-        let mut lock = |part, a, b, blend, curl| self.add(a, b, part, blend, up, [0., 1., curl]);
-        // Round skull and three uneven, windswept little locks between
-        // the ears. These are volumes so they read in silhouette too.
+        let mut lock =
+            |part, a, b, blend, band, side| self.add(a, b, part, blend, up, [band, 1., side]);
+        // A domed skull with a swept crown. Vary the parting a little so
+        // the fringe reads as hair even when seen exactly head-on.
         lock(
             Head,
-            (h(-2., 0., 1.), 21.3),
-            (h(4., 0., -1.6), 20.8),
-            5.,
+            (h(-3.2, 0., 1.4), 22.2),
+            (h(4.3, 0., -1.6), 21.1),
+            4.,
+            0.,
             0.,
         );
-        lock(
-            Head,
-            (h(2., -5., 14.), 8.2),
-            (h(4., -7., 21.3), 1.45),
-            1.8,
-            0.,
-        );
-        lock(
-            Head,
-            (h(4., -3.8, 15.), 7.8),
-            (h(4.3, 1.8, 23.6), 1.5),
-            1.5,
-            0.,
-        );
-        lock(
-            Head,
-            (h(3., 3., 14.55), 7.7),
-            (h(4.8, 7.8, 22.), 1.55),
-            1.6,
-            0.,
-        );
-        for side in [-1., 1.] {
-            let tuft = |f, l: f32, z, r| (h(f, side * l, z), r);
-            // Fan the coat out around the eyes, then down into a rounded
-            // beard. Broad roots keep the skull continuous behind the ears.
+        for (root, tip) in [
+            ([-1., -6., 14.], [-2.7, -10.6, 22.8]),
+            ([1., -5.5, 15.], [2.4, -4.8, 24.68]),
+            ([1., 1., 15.5], [4.3, 4.26, 25.63]),
+            ([0., 6., 14.], [3.2, 11.7, 22.6]),
+            ([6., 2., 14.], [10.2, -2.85, 23.6]),
+        ] {
             lock(
                 Head,
-                tuft(-3., 10.7, 4.5, 12.),
-                tuft(-9., 21., 1.8, 2.2),
-                2.1,
-                0.,
-            );
-            lock(
-                Head,
-                tuft(-4., 12., -1.8, 11.4),
-                tuft(-11., 19.4, -10., 2.),
-                1.55,
-                0.,
-            );
-            lock(
-                Head,
-                tuft(3., 12.1, 8.3, 12.6),
-                tuft(1., 23.65, 8.1, 1.2),
-                1.1,
-                side,
-            );
-            lock(
-                Head,
-                tuft(5., 14.2, 2.5, 11.45),
-                tuft(4., 26.2, 0.45, 1.2),
-                1.4,
-                side,
-            );
-            lock(
-                Head,
-                tuft(5., 14.9, -3.85, 11.55),
-                tuft(5., 26., -7.3, 1.7),
-                1.25,
-                side,
-            );
-            lock(
-                Beard,
-                tuft(6., 14., -8., 11.),
-                tuft(7.5, 22.3, -14.95, 2.8),
-                1.45,
-                side,
-            );
-            lock(
-                Beard,
-                tuft(9., 11.5, -10.1, 10.85),
-                tuft(12.7, 17.95, -19.6, 2.45),
-                1.55,
-                0.,
-            );
-            lock(
-                Beard,
-                tuft(12., 8.4, -12., 10.65),
-                tuft(16.3, 10.4, -19.05, 6.55),
-                1.5,
-                side,
-            );
-            lock(
-                Beard,
-                tuft(15., 4.3, -14.6, 9.9),
-                tuft(18., 4.2, -21.65, 5.),
-                1.65,
-                0.,
-            );
-            // Projecting, broad whisker pads with a short fringe below.
-            lock(
-                Head,
-                tuft(11., 9., -7.7, 10.4),
-                tuft(19.3, 8., -9.9, 9.65),
-                2.65,
-                0.,
-            );
-            lock(
-                Beard,
-                tuft(18., 8.2, -10., 8.4),
-                tuft(22., 13.6, -16.8, 1.65),
-                1.1,
+                (h(root[0], root[1], root[2]), 8.6),
+                (sweep(tip[0], tip[1], tip[2], 0.33), 1.32),
+                2.22,
+                2.,
                 0.,
             );
         }
         for side in [-1., 1.] {
-            let back = (p.ear_back + side * p.ear_tilt).clamp(-0.15, 1.);
-            let tip = h(
-                -3.2 - 10. * back,
-                side * (17.4 + 4.5 * back),
-                28.4 - 8. * back - 10. * p.tuck,
+            let tuft = |[f, l, z, r]: [f32; 4]| (h(f, side * l, z), r);
+            let end = |[f, l, z, r]: [f32; 4], loose| (sweep(f, side * l, z, loose), r);
+            // The short topcoat breaks into longer locks below the ears.
+            // Both layers wrap around the occiput instead of ending at the
+            // profile. The last two fields select the coat band and hand.
+            for (base, tip) in [
+                ([-7., 10., 8., 11.7], [-13.6, 19.8, 9.3, 1.45]),
+                ([-9., 11., 4., 11.6], [-14.7, 22.4, 1.5, 1.28]),
+                ([-8., 12., -1., 11.7], [-13.9, 23.5, -6.9, 1.37]),
+                ([-9., 10., -4.7, 11.9], [-15.7, 19.4, -13.8, 1.5]),
+                ([-11.8, 6., -5.2, 11.1], [-18.8, 12.6, -16.4, 1.54]),
+                ([-13., 3.3, 0., 10.9], [-21.7, 5.4, -12.7, 1.84]),
+            ] {
+                lock(Head, tuft(base), end(tip, 0.69), 1.55, -1., side);
+            }
+            // A short, firm brow over the stop, followed by a fan of
+            // side whiskers and a soft but square-ended lower jaw.
+            lock(
+                Head,
+                tuft([9., 8., 9.6, 9.4]),
+                tuft([17.55, 7.4, 8.15, 5.8]),
+                2.,
+                3.,
+                side,
             );
-            let root = h(-1., side * 11.8, 11.);
+            for (part, base, tip) in [
+                (Head, [1., 10., 10., 12.2], [-0.6, 23.3, 13.3, 1.18]),
+                (Head, [3., 12.5, 6.3, 12.1], [0.2, 25.54, 7.4, 1.32]),
+                (Head, [4., 14.1, 2., 11.8], [2.6, 27.06, -0.52, 1.21]),
+                (Head, [5., 14.4, -3., 11.9], [4.4, 26.96, -8.1, 1.47]),
+                (Beard, [6.5, 13.9, -7.5, 11.4], [8.9, 24.15, -14.9, 1.39]),
+                (Beard, [9.5, 11.8, -10.8, 10.9], [10.2, 19.4, -20.1, 1.39]),
+                (
+                    Beard,
+                    [13., 8.9, -13.2, 10.7],
+                    [13.9, 12.7, -23.35 - 1.1 * jaw, 1.81],
+                ),
+                (
+                    Beard,
+                    [16., 4.4, -14.4, 10.1],
+                    [18.8, 5.6, -23.9 - 1.3 * jaw, 2.03],
+                ),
+            ] {
+                let loose = if matches!(part, Beard) { 0.96 } else { 0.65 };
+                lock(part, tuft(base), end(tip, loose), 1.74, 1., side);
+            }
+            lock(
+                Head,
+                tuft([11., 9., -7.7, 10.4]),
+                tuft([20.7, 8.8, -10.8, 10.7]),
+                2.7,
+                0.,
+                0.,
+            );
+            lock(
+                Beard,
+                tuft([16.7, 8.5, -9., 9.52]),
+                end([22.6, 16.2, -16.6 - 0.34 * jaw, 1.39], 0.95),
+                1.3,
+                4.,
+                side,
+            );
+            lock(
+                Beard,
+                tuft([18.3, 5.5, -12., 8.8]),
+                end([23.3, 11.5, -21.4 - 1.24 * jaw, 1.29], 1.),
+                1.6,
+                4.,
+                side,
+            );
+            lock(
+                Beard,
+                tuft([18.4, 3.2, -13., 8.7]),
+                end([24.6, 4.4, -18.4 - 1.62 * jaw, 5.46], 0.28),
+                2.5,
+                0.,
+                0.,
+            );
+        }
+        let lateral = up.cross(forward);
+        for side in [-1., 1.] {
+            // Pricked, wide-set ears with a very short coat. Hinge each
+            // one at its base rather than bending the top of the skull.
+            let back = (p.ear_back + side * p.ear_tilt).clamp(-0.15, 1.);
+            let root = h(-1.6, side * 16.45, 13.1);
+            let tip = h(
+                -1.25 - 12. * back,
+                side * (19.15 + 3.6 * back),
+                29.46 - 7.7 * back - 7. * p.tuck,
+            );
+            let swivel = (0.525 + 0.44 * back - 0.17 * side * p.focus.x).clamp(0.24, 1.13);
+            let facing = forward + lateral * (side * swivel);
+            let axis = (tip - root).normalize();
+            let normal = (facing - axis * axis.dot(facing)).normalize();
+            let space = EarSpace::new(self.camera.direction(normal));
             self.add(
-                (root, 10.25),
-                (tip, 2.45),
+                (root, 8.36),
+                (tip, 1.67),
                 Part::Ear,
-                2.65,
-                forward,
-                [0., 1., side],
+                1.85,
+                normal,
+                [space.stretch, space.shear, side * space.depth],
             );
         }
         // The leather of the nose bulges out in front of the bridge, with
@@ -359,12 +449,12 @@ impl Builder<'_> {
             up,
             whole,
         );
-        let left = h(31.7, 2.04, -3.25);
-        let right = h(31.7, -2.04, -3.25);
-        self.add((right, 3.67), (left, 3.67), Part::Nose, 0.9, up, whole);
+        let left = h(31.7, 2.42, -3.35);
+        let right = h(31.7, -2.42, -3.35);
+        self.add((right, 3.87), (left, 3.87), Part::Nose, 0.9, up, whole);
         self.add(
-            (h(32.2, 0., -3.9), 3.82),
-            (h(32.1, 0., -6.05), 2.56),
+            (h(32.4, 0., -4.15), 4.02),
+            (h(32.1, 0., -6.12), 2.69),
             Part::Nose,
             0.6,
             up,
@@ -377,6 +467,26 @@ impl Builder<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ear_space_matches_a_half_thickness_ellipsoid_at_every_inclination() {
+        for i in 0..24 {
+            let a = i as f32 * std::f32::consts::TAU / 24.;
+            let n = vec3(0.8 * cos(a), 0.6 * cos(a), sin(a));
+            let space = EarSpace::new(n);
+            for v in [
+                n * 0.5,
+                vec3(0.6, -0.8, 0.),
+                vec3(1., 2., -3.),
+                vec3(-2., 5., 8.),
+            ] {
+                let p = space.project(v);
+                assert!((space.restore(v.truncate(), p.z) - v.z).abs() < 0.00001);
+                let squared = v.length_squared() + 3. * v.dot(n).powi(2);
+                assert!((p.length_squared() - squared).abs() < 0.0001);
+            }
+        }
+    }
 
     #[test]
     fn surface_depth_matches_a_sweep_of_spheres() {

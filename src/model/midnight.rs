@@ -32,7 +32,22 @@ pub(super) struct Prim {
 impl Prim {
     /// Conservative overlap in the shader's unscaled coordinates. Keep
     /// room for the blended seams, the outline and the soft ground shadow.
-    fn overlaps(&self, [l, b, r, t]: [f32; 4]) -> bool {
+    fn overlaps(&self, [l, b, r, t]: [f32; 4], westie: bool) -> bool {
+        if westie {
+            // Match the trim bounds in westie.hlsl. The underlying head
+            // and torso already cast shadows for these surface details.
+            let id = self.info[0] as u8;
+            let head = id == Part::Head as u8 || id == Part::Beard as u8;
+            let jacket = id == Part::Body as u8 || id == Part::Neck as u8;
+            if (head && self.info[1] != 0.) || (jacket && self.info[3] != 0.) {
+                let [ax, ay, _, ar] = self.a;
+                let [bx, by, _, br] = self.b;
+                return (ax - ar).min(bx - br) <= r + 13.
+                    && (ax + ar).max(bx + br) >= l - 13.
+                    && (ay - ar).min(by - br) <= t + 13.
+                    && (ay + ar).max(by + br) >= b - 13.;
+            }
+        }
         let radius = self.a[3].max(self.b[3]);
         let body = radius + 24.;
         let shadow = radius * 0.85 + 32.;
@@ -309,7 +324,7 @@ impl Frame {
             let id = first.info[0] as u8;
             let leg = westie && (id == Part::ForeLeg as u8 || id == Part::HindLeg as u8);
             let (group, next) = rest.split_at(if leg { 3 } else { 1 });
-            if group.iter().any(|p| p.overlaps(area)) {
+            if group.iter().any(|p| p.overlaps(area, westie)) {
                 active[count..count + group.len()].copy_from_slice(group);
                 count += group.len();
             }
@@ -330,8 +345,13 @@ impl Frame {
         for q in &self.prims {
             let [ax, ay, az, ra] = q.a;
             let [bx, by, bz, rb] = q.b;
-            let dir = vec2(bx - ax, by - ay);
-            let local = point - vec2(ax, ay);
+            let ear = (westie && q.info[0] == Part::Ear as u8 as f32)
+                .then(|| westie::EarSpace::for_prim(q));
+            let xy = point - vec2(ax, ay);
+            let axis = vec3(bx - ax, by - ay, bz - az);
+            let local = ear.map_or(xy, |e| e.flat(xy));
+            let axis = ear.map_or(axis, |e| e.project(axis));
+            let dir = axis.truncate();
             let len2 = dir.length_squared();
             let dr = rb - ra;
             let tangent = len2 - dr * dr;
@@ -343,14 +363,18 @@ impl Frame {
                 (local - dir * t).length() - (ra + dr * t)
             };
             let t = if westie && distance < 0. {
-                westie::surface_t(local, dir.extend(bz - az), ra, dr)
+                westie::surface_t(local, axis, ra, dr)
             } else {
                 (local.dot(dir) / len2.max(0.001)).clamp(0., 1.)
             };
             let off = local - dir * t;
             let r = ra + dr * t;
             let normal = off.extend((r * r - off.length_squared()).max(0.).sqrt());
-            let z = az + (bz - az) * t + normal.z;
+            let distance = ear.map_or(distance, |e| {
+                distance / e.flat(off.normalize_or_zero()).length().max(1.)
+            });
+            let depth_offset = axis.z * t + normal.z;
+            let z = az + ear.map_or(depth_offset, |e| e.restore(xy, depth_offset));
             if distance < 0. {
                 if z <= depth {
                     continue;
@@ -452,7 +476,7 @@ impl Frame {
             // Share the projected highlight center across both nose volumes.
             let nose = b.westie_head(h, up, forward, p);
             b.westie_legs(p);
-            b.westie_tail(p, rig.age);
+            b.westie_tail(p);
             if matches!(crop, Crop::Desktop) {
                 b.westie_floor(p, rig.action == Action::Dog(Trick::Dig));
             }
@@ -540,9 +564,10 @@ impl Frame {
             head_c: center
                 .extend(if westie { 22.6 } else { 19. * HEAD_SCALE })
                 .to_array(),
-            head_f: camera.direction(forward).extend(0.).to_array(),
-            head_l: camera.direction(left).extend(0.).to_array(),
-            head_u: camera.direction(up).extend(0.).to_array(),
+            // Spare components carry ear expression and eye focus in the local head frame.
+            head_f: camera.direction(forward).extend(p.ear_tilt).to_array(),
+            head_l: camera.direction(left).extend(p.focus.x).to_array(),
+            head_u: camera.direction(up).extend(p.focus.y).to_array(),
             fur,
             fur2: color(if westie { 0xb4b6c7 } else { 0x2a2a2a }),
             eye: color(if westie { 0x875136 } else { 0xe5b437 }),
@@ -617,6 +642,134 @@ impl Frame {
 mod tests {
     use super::*;
     use crate::interaction::Zone;
+
+    #[cfg(windows)]
+    #[test]
+    fn both_lobes_of_an_offered_paw_pad_are_visible_in_either_direction() {
+        use crate::model::{Model, Renderer, SurfaceBuffer};
+        let mut gpu = Renderer::software().unwrap();
+        let mut surface = SurfaceBuffer::default();
+        let mut model = Model::default();
+        const SIZE: u32 = 564;
+        for heading in [-2.48, -std::f32::consts::PI + 2.48] {
+            for t in [0.65, 0.96, 1.23] {
+                let rig = Rig::still(Action::Dog(Trick::Paw), t, heading);
+                model.studio(&rig, 0.);
+                let pixels = gpu.draw(&mut surface, &model, SIZE).unwrap();
+                let heel = model
+                    .cat
+                    .prims
+                    .iter()
+                    .find(|q| q.info[0] == Part::Paw as u8 as f32 && q.up[2] < -0.8)
+                    .unwrap();
+                let a = Vec3::from_slice(&heel.a);
+                let b = Vec3::from_slice(&heel.b);
+                let up = Vec3::from_slice(&heel.up);
+                let toes = (b - a).normalize();
+                // Sample the two round lobes below the wrist, in the paw
+                // pad's local frame in westie.hlsl, on its curved surface.
+                for x in [-1.54, 1.54] {
+                    let xy = (a + b) * 0.5 + x * up.cross(toes) - toes * 3.18;
+                    let z = (heel.a[3].powi(2) - (xy - a).length_squared()).sqrt();
+                    let hit = (xy - z * up) * Crop::Studio.scale(SIZE as f32);
+                    let i = ((SIZE - 1 - hit.y as u32) * SIZE + hit.x as u32) as usize;
+                    let [b, g, r, alpha] = pixels.as_chunks::<4>().0[i];
+                    assert!(
+                        alpha > 250 && r.max(g).max(b) < 160,
+                        "{heading} at {t}, lobe {x}: {r},{g},{b}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn westie_leg_shading_tracks_the_flank_through_a_stride() {
+        let mut frame = Frame::default();
+        for action in [Action::Walk, Action::Run] {
+            for i in 0..32 {
+                let rig =
+                    Rig::still(action, i as f32 / 60., 0.).with_appearance(Appearance::Westie);
+                for view in [0., std::f32::consts::PI] {
+                    frame.build(&rig, view, Crop::Studio);
+                    let mut feet = 0;
+                    for leg in frame.prims.windows(3) {
+                        if leg[2].info[0] == Part::Paw as u8 as f32 {
+                            let side = if feet % 2 == 0 { -1. } else { 1. };
+                            // A raised or tilted paw stays on the same side
+                            // as its shoulder, even in the gathered gallop.
+                            assert!(leg.iter().all(|q| q.info[1] * side * cos(view) > 0.));
+                            feet += 1;
+                        }
+                    }
+                    assert_eq!(feet, 4);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn both_westie_ear_tips_are_clickable_throughout_an_orbit() {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+        let rig = Rig::still(Action::Watch, 0., -FRAC_PI_2).with_appearance(Appearance::Westie);
+        let mut frame = Frame::default();
+        for i in 0..120 {
+            let angle = TAU * i as f32 / 120.;
+            frame.build(&rig, angle, Crop::Desktop);
+            let scale = frame.crop.scale(1.);
+            let ears: Vec<_> = frame
+                .prims
+                .iter()
+                .filter(|e| e.info[0] == Part::Ear as u8 as f32)
+                .collect();
+            assert_eq!(ears.len(), 2);
+            for ear in ears {
+                let tip = Vec2::from_slice(&ear.b);
+                let root = Vec2::from_slice(&ear.a);
+                for offset in [0., 0.12] {
+                    let p = tip.lerp(root, offset) * scale;
+                    let zone = frame.pick([p.x, 1. - p.y]);
+                    assert_eq!(zone, Zone::Ear, "view {angle} offset {offset}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tail_does_not_make_a_third_ear_in_a_frontal_watch_pose() {
+        for step in 0..600 {
+            let rig = Rig::still(
+                Action::Watch,
+                step as f32 / 60.,
+                -std::f32::consts::FRAC_PI_2,
+            )
+            .with_appearance(Appearance::Westie);
+            let mut frame = Frame::default();
+            frame.build(&rig, 0., Crop::Desktop);
+            let tip = frame
+                .prims
+                .iter()
+                .rev()
+                .find(|q| q.info[0] == Part::Tail as u8 as f32)
+                .unwrap();
+            let [x, y, _, r] = tip.b;
+            let crown = frame
+                .prims
+                .iter()
+                .filter(|q| q.info[0] == Part::Head as u8 as f32)
+                .flat_map(|q| [q.a, q.b])
+                .filter_map(|[cx, cy, _, radius]| {
+                    let d = radius.powi(2) - (cx - x).powi(2);
+                    (d >= 0.).then(|| cy + d.sqrt())
+                })
+                .fold(f32::NEG_INFINITY, f32::max);
+            assert!(
+                y + r <= crown,
+                "step {step}: tail {} vs crown {crown}",
+                y + r
+            );
+        }
+    }
 
     #[test]
     fn westie_preview_keeps_the_whole_silhouette_in_frame() {
