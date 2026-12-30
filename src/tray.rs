@@ -1,5 +1,5 @@
 //! Shell notification icon and one native menu shared with the pet.
-use depet::config::Mode;
+use depet::{behavior::Trick, config::Mode};
 use std::{cell::Cell, ptr};
 use windows_sys::{
     Win32::{
@@ -20,6 +20,7 @@ pub enum Action {
     SetMode(Mode),
     QuietFor(u8),
     Stroke,
+    Trick(Trick),
     Sleep,
     Roll,
     Yarn,
@@ -40,6 +41,7 @@ pub struct MenuState {
     pub asleep: bool,
     pub yarn: bool,
     pub audio: bool,
+    pub canine: bool,
 }
 
 pub struct Tray {
@@ -161,6 +163,20 @@ impl Tray {
                     MF_STRING
                 };
                 AppendMenuW(menu, active, 10, w!("摸摸它(&M)"));
+                if state.canine {
+                    let tricks = CreatePopupMenu();
+                    if !tricks.is_null() {
+                        for (i, trick) in Trick::ALL.into_iter().enumerate() {
+                            let label: Vec<_> = trick.label().encode_utf16().chain([0]).collect();
+                            AppendMenuW(tricks, active, 40 + i, label.as_ptr());
+                        }
+                        if AppendMenuW(menu, MF_POPUP | active, tricks as usize, w!("狗狗动作(&D)"))
+                            == 0
+                        {
+                            DestroyMenu(tricks);
+                        }
+                    }
+                }
                 AppendMenuW(
                     menu,
                     active,
@@ -265,6 +281,7 @@ impl Tray {
                 14 => Some(Action::Audio),
                 15 => Some(Action::Preferences),
                 16 => Some(Action::Turn),
+                40..=47 => Some(Action::Trick(Trick::ALL[(id - 40) as usize])),
                 100..=103 => Some(Action::SetMode(Mode::ALL[(id - 100) as usize])),
                 115 | 130 | 160 if self.present.get() => Some(Action::QuietFor((id - 100) as u8)),
                 _ => None,

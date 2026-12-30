@@ -346,7 +346,7 @@ impl Companion {
                 continue;
             }
             match event {
-                Event::Tap(_) | Event::Stroke(_)
+                Event::Tap(_) | Event::Stroke(_) | Event::Trick(_)
                     if !matches!(self.state.action, Action::Held | Action::Air) =>
                 {
                     self.life.interaction(&mut settings, false)
@@ -367,6 +367,7 @@ impl Companion {
                 Event::Yarn => self.state.toggle_ball(),
                 Event::Tap(zone) => self.state.touch_at(zone, false),
                 Event::Stroke(zone) => self.state.touch_at(zone, true),
+                Event::Trick(trick) => self.state.perform(trick),
                 Event::Roll => self.state.roll(),
                 Event::Sleep => {
                     if self.state.action == Action::Sleep {

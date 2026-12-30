@@ -8,7 +8,8 @@ use crate::{
     visibility::{self, Visibility},
 };
 use depet::{
-    config::{Mode, Settings},
+    behavior::Trick,
+    config::{Appearance, Mode, Settings},
     interaction::Zone,
     model::Model,
     rig::Rig,
@@ -29,6 +30,7 @@ unsafe extern "C" {
         owner: *const c_void,
     ) -> Panel;
     fn depet_remove(panel: Panel);
+    fn depet_add_trick(panel: Panel, tag: i32, title: *const std::ffi::c_char);
     fn depet_hotkey(panel: Panel, enabled: bool) -> bool;
     fn depet_panel(
         panel: Panel,
@@ -48,6 +50,7 @@ unsafe extern "C" {
         audio: bool,
         manual: bool,
         visible: bool,
+        canine: bool,
     );
     fn depet_mask(panel: Panel, pixels: *const u8, side: usize, bounds: *const usize);
 }
@@ -60,6 +63,7 @@ struct Menu {
     audio: bool,
     manual: bool,
     visible: bool,
+    canine: bool,
 }
 
 pub struct Native {
@@ -140,6 +144,10 @@ impl Native {
         if role == Role::Yarn {
             state.transition(Visibility::hide);
         } else {
+            for (i, trick) in Trick::ALL.into_iter().enumerate() {
+                let title = std::ffi::CString::new(trick.label()).unwrap();
+                unsafe { depet_add_trick(panel, 40 + i as i32, title.as_ptr()) };
+            }
             state.configure(settings);
         }
         state
@@ -227,6 +235,7 @@ impl Native {
             yarn,
             manual: self.manual_pass.get(),
             visible: self.visible(),
+            canine: s.appearance == Appearance::Westie,
         };
         if self.menu.replace(Some(m)) != Some(m) {
             unsafe {
@@ -238,6 +247,7 @@ impl Native {
                     m.audio,
                     m.manual,
                     m.visible,
+                    m.canine,
                 )
             };
         }
@@ -341,6 +351,7 @@ impl Native {
             }
             15 => self.emit(Event::Preferences),
             16 => self.orbit.borrow_mut().turn(),
+            40..=47 => self.emit(Event::Trick(Trick::ALL[(code - 40) as usize])),
             100..=103 => {
                 s.select(Mode::ALL[(code - 100) as usize]);
                 self.manual_pass.set(false);

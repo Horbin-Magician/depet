@@ -13,6 +13,7 @@ pub enum Event {
     Recall,
     Restore,
     Stroke(Zone),
+    Trick(depet::behavior::Trick),
     Roll,
     Yarn,
     Preferences,

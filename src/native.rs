@@ -138,6 +138,7 @@ impl Native {
             manual_pass: self.manual_pass.get(),
             yarn,
             audio: self.settings.get().audio,
+            canine: self.settings.get().appearance == depet::config::Appearance::Westie,
             mode: self.settings.get().mode,
             asleep,
         }));
@@ -399,6 +400,7 @@ impl Native {
                 Action::Turn => self.orbit.borrow_mut().turn(),
                 Action::Preferences => self.emit(Event::Preferences),
                 Action::Stroke => self.emit(Event::Stroke(Zone::Head)),
+                Action::Trick(trick) => self.emit(Event::Trick(trick)),
                 Action::Sleep => self.emit(Event::Sleep),
                 Action::Roll => self.emit(Event::Roll),
                 Action::QuietFor(minutes) => {

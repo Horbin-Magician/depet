@@ -610,7 +610,7 @@ impl Preferences {
                 "互动音效",
                 match s.appearance {
                     Appearance::Midnight => "单击喵叫，来回抚摸会呼噜",
-                    Appearance::Westie => "单击汪一声，来回抚摸会轻喘",
+                    Appearance::Westie => "右键「狗狗动作」可体验八种声音",
                 },
                 Self::toggle(cx, 35, s.audio, Edit::Audio, "互动音效"),
             ),

@@ -164,6 +164,9 @@ static OSStatus hotkey(EventHandlerCallRef __unused next, EventRef event, void *
     _menu = [[NSMenu alloc] initWithTitle:@"DePet"];
     _menu.autoenablesItems = NO;
     [self add:@"摸摸它" tag:10 to:_menu];
+    NSMenuItem *tricks = [self add:@"狗狗动作" tag:18 to:_menu];
+    tricks.submenu = [[NSMenu alloc] initWithTitle:tricks.title];
+    tricks.hidden = YES;
     [self add:@"睡一会儿" tag:11 to:_menu];
     [self add:@"打个滚" tag:12 to:_menu];
     [self add:@"抛毛线球" tag:13 to:_menu];
@@ -370,13 +373,20 @@ void depet_panel(void *context, int x, int y, int side, bool visible, bool pass,
     [panel schedule];
 }
 
-void depet_menu(void *context, int mode, bool asleep, bool yarn, bool audio, bool manual, bool visible) {
+void depet_add_trick(void *context, int tag, const char *title) {
+    DePetPanel *panel = (__bridge DePetPanel *)context;
+    [panel add:[NSString stringWithUTF8String:title] tag:tag to:[panel.menu itemWithTag:18].submenu];
+}
+
+void depet_menu(void *context, int mode, bool asleep, bool yarn, bool audio, bool manual, bool visible, bool canine) {
     NSMenu *menu = [(__bridge DePetPanel *)context menu];
     [menu itemWithTag:1].title = visible ? @"隐藏桌宠" : @"显示桌宠";
     [menu itemWithTag:2].title = manual ? @"恢复交互" : @"鼠标穿透";
     [menu itemWithTag:11].title = asleep ? @"叫醒它" : @"睡一会儿";
     [menu itemWithTag:13].title = yarn ? @"收起毛线球" : @"抛毛线球";
     [menu itemWithTag:14].state = audio;
+    [menu itemWithTag:18].hidden = !canine;
+    [menu itemWithTag:18].enabled = visible && mode != 3;
     for (int i=0; i<4; ++i) [[menu itemWithTag:17].submenu itemWithTag:100+i].state = mode == i;
     for (int i=10; i<=16; ++i) if (i != 15) [menu itemWithTag:i].enabled = visible && mode != 3;
 }
