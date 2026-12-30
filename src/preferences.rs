@@ -1132,7 +1132,6 @@ impl Render for Preferences {
             Mode::Free => "沿桌面底边自由散步，累了就趴下休息。",
             Mode::Follow => "沿底边追随鼠标，拖动后暂停跟随 3 秒。",
             Mode::Stay => "留在你放下的位置，安静陪伴。",
-            Mode::Quiet if s.quiet_until > 0 => "定时勿扰中，到时将自动恢复之前的模式。",
             Mode::Quiet if cfg!(target_os = "macos") => {
                 "趴睡、静音并穿透鼠标。在菜单栏选择「恢复交互」。"
             }

@@ -131,7 +131,6 @@ pub struct Running {
 pub struct Status {
     pub running: Option<Running>,
     pub completed: Option<Kind>,
-    pub last_cue: Option<Cue>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -155,7 +154,6 @@ pub struct Planner {
     completed: Option<Kind>,
     pending: Option<(Kind, Instant)>,
     notice: Option<(Cue, Instant)>,
-    last_cue: Option<Cue>,
     last: Option<Instant>,
     intervals: [u16; 3],
     elapsed: [Duration; 3],
@@ -175,7 +173,6 @@ impl Planner {
         Status {
             running,
             completed: self.completed,
-            last_cue: self.last_cue,
         }
     }
 
@@ -192,7 +189,6 @@ impl Planner {
                 self.completed = None;
                 self.pending = None;
                 self.notice = None;
-                self.last_cue = None;
             }
             Command::PauseResume => {
                 if let Some(clock) = &mut self.clock {
@@ -208,7 +204,6 @@ impl Planner {
                 self.completed = None;
                 self.pending = None;
                 self.notice = None;
-                self.last_cue = None;
             }
         }
     }
@@ -263,7 +258,6 @@ impl Planner {
             self.notice = None;
         }
         if available && let Some((kind, when)) = self.pending.take() {
-            self.last_cue = Some(Cue::Done(kind));
             if now.saturating_duration_since(when) < Duration::from_secs(120) {
                 self.notice = Some((Cue::Done(kind), now));
             }
@@ -277,7 +271,6 @@ impl Planner {
                 6 => Cue::MoveEyes,
                 _ => Cue::Rest,
             };
-            self.last_cue = Some(cue);
             self.notice = Some((cue, now));
         }
         self.notice.map(|(cue, began)| Notice {

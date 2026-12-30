@@ -2,7 +2,7 @@
 //! subclass callback: changing capture or moving a window can re-enter it.
 use crate::tray::{self, Action, Tray};
 use crate::{
-    drag::{Drag, Trail},
+    drag::{Drag, Rub, RubState, Trail},
     orbit::Orbit,
     screen::{Placement, Screen},
     shadow::Shadow,
@@ -73,7 +73,7 @@ pub struct Native {
     pending: Cell<Option<Placement>>,
     trail: RefCell<Trail>,
     last_click: Cell<Option<(Instant, [i32; 2])>>,
-    rubbing: Cell<Option<(Instant, i32, i32, u8)>>,
+    rubbing: Rub,
     last_hover: Cell<Option<Instant>>,
     role: Role,
 }
@@ -105,7 +105,7 @@ impl Native {
             pending: Cell::default(),
             trail: RefCell::default(),
             last_click: Cell::default(),
-            rubbing: Cell::default(),
+            rubbing: Rub::default(),
             last_hover: Cell::default(),
             role,
         });
@@ -429,9 +429,7 @@ impl Native {
                     self.transition(Visibility::reveal);
                 }
                 Action::Exit => {
-                    if let Some(tray) = &self.tray {
-                        tray.remove();
-                    }
+                    tray.remove();
                     PostMessageW(self.hwnd, WM_CLOSE, 0, 0);
                 }
                 Action::Restore | Action::Recall | Action::ToggleVisibility => {
@@ -492,7 +490,7 @@ impl Native {
             if turn && self.role == Role::Pet {
                 self.orbit.borrow_mut().start_grab(press.x);
                 self.last_click.set(None);
-                self.rubbing.set(None);
+                self.rubbing.reset();
             }
             self.trail
                 .borrow_mut()
@@ -733,25 +731,15 @@ impl Native {
                     {
                         self.wake_up();
                     }
-                    let (at, anchor, sign, n) = self.rubbing.get().unwrap_or((now, x, 0, 0));
-                    if now.duration_since(at).as_millis() > 750 || self.rubbing.get().is_none() {
-                        self.rubbing.set(Some((now, x, 0, 0)));
-                    } else if (x - anchor).unsigned_abs() as f32 > 14. * self.dpi_scale() {
-                        let dir = (x - anchor).signum();
-                        let changes = n + u8::from(sign != 0 && sign != dir);
-                        if changes >= 3 {
-                            let at = self.position().map_or([0.5; 2], |p| {
-                                [lp as i16 as f32, (lp >> 16) as i16 as f32]
-                                    .map(|v| v / p.side.max(1) as f32)
-                            });
-                            self.emit(Event::Stroke(self.zone(at)));
-                            self.rubbing.set(None);
-                        } else {
-                            self.rubbing.set(Some((now, x, dir, changes)));
-                        }
+                    if self.rubbing.observe(now, x, 14. * self.dpi_scale()) == RubState::Stroke {
+                        let at = self.position().map_or([0.5; 2], |p| {
+                            [lp as i16 as f32, (lp >> 16) as i16 as f32]
+                                .map(|v| v / p.side.max(1) as f32)
+                        });
+                        self.emit(Event::Stroke(self.zone(at)));
                     }
                 } else if msg == windows_sys::Win32::UI::Controls::WM_MOUSELEAVE {
-                    self.rubbing.set(None);
+                    self.rubbing.reset();
                     self.last_hover.set(None);
                 }
                 if msg == WM_DESTROY && self.hotkey.replace(false) {

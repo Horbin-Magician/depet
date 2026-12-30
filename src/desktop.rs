@@ -57,6 +57,15 @@ pub fn show_preferences(window: &gpui::Window) {
     }
 }
 
+// The window side in physical pixels. The first frame can precede a
+// placement, so fall back to the viewport GPUI created.
+fn side_of(position: Option<crate::screen::Placement>, window: &Window) -> u32 {
+    position.map_or_else(
+        || (window.viewport_size().width.as_f32() * window.scale_factor()).round() as u32,
+        |p| p.side.max(1) as u32,
+    )
+}
+
 impl Desktop {
     pub fn new(
         window: &gpui::Window,
@@ -109,7 +118,7 @@ impl Desktop {
         if role == Role::Yarn {
             return desktop;
         }
-        let side = desktop.side(window);
+        let side = side_of(desktop.native.position(), window);
         desktop.update_image(
             Sprite::Kitten(&Rig::default().with_appearance(settings.appearance), 0.),
             side,
@@ -127,13 +136,6 @@ impl Desktop {
             );
         }
         desktop
-    }
-
-    fn side(&self, window: &Window) -> u32 {
-        self.native.position().map_or_else(
-            || (window.viewport_size().width.as_f32() * window.scale_factor()).round() as u32,
-            |p| p.side.max(1) as u32,
-        )
     }
 
     fn update_image(&mut self, sprite: Sprite<'_>, side: u32) {
@@ -180,7 +182,7 @@ impl Desktop {
 
     pub fn render(&mut self, sprite: Sprite<'_>, window: &mut Window) -> impl IntoElement + use<> {
         let position = self.native.position();
-        let side = position.map_or_else(|| self.side(window), |p| p.side.max(1) as u32);
+        let side = side_of(position, window);
         let (key, same_pose) = match sprite {
             Sprite::Kitten(rig, angle) => (
                 position.map(|p| {

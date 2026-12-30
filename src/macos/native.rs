@@ -2,7 +2,7 @@
 //! borrowing the app. The panel clears its owner before removing monitors.
 pub use crate::input::{Event, Role};
 use crate::{
-    drag::{Drag, Trail},
+    drag::{Drag, Rub, RubState, Trail},
     orbit::Orbit,
     screen::{Placement, Screen},
     visibility::{self, Visibility},
@@ -78,7 +78,7 @@ pub struct Native {
     hotkey: Cell<bool>,
     drag: Cell<Option<Drag>>,
     trail: RefCell<Trail>,
-    rubbing: Cell<Option<(Instant, i32, i32, u8)>>,
+    rubbing: Rub,
     pub orbit: RefCell<Orbit>,
     pub presented: Cell<Option<(Rig, f32)>>,
     pub planner: RefCell<depet::timer::Planner>,
@@ -124,7 +124,7 @@ impl Native {
             hotkey: Cell::default(),
             drag: Cell::default(),
             trail: RefCell::default(),
-            rubbing: Cell::default(),
+            rubbing: Rub::default(),
             orbit: RefCell::default(),
             presented: Cell::default(),
             planner: RefCell::default(),
@@ -375,7 +375,7 @@ impl Native {
 
     fn begin(&self, at: [i32; 2], orbit: bool) {
         self.cancel();
-        self.rubbing.set(None);
+        self.rubbing.reset();
         let p = self.placement.get();
         self.drag.set(Some(Drag::new(at, [p.x, p.y], p.side, 1.)));
         self.trail.borrow_mut().add(Instant::now(), at);
@@ -438,21 +438,14 @@ impl Native {
 
     fn hover(&self, [x, y]: [i32; 2]) {
         let now = Instant::now();
-        let (at, anchor, sign, n) = self.rubbing.get().unwrap_or((now, x, 0, 0));
-        if self.rubbing.get().is_none() || now.duration_since(at).as_millis() > 750 {
-            self.rubbing.set(Some((now, x, 0, 0)));
-            self.wake_up();
-        } else if x.abs_diff(anchor) > 14 {
-            let dir = (x - anchor).signum();
-            let changes = n + u8::from(sign != 0 && sign != dir);
-            if changes >= 3 {
+        match self.rubbing.observe(now, x, 14.) {
+            RubState::Begun => self.wake_up(),
+            RubState::Stroke => {
                 let p = self.placement.get();
                 let relative = [x - p.x, y - p.y].map(|v| v as f32 / p.side as f32);
                 self.emit(Event::Stroke(self.zone(relative)));
-                self.rubbing.set(None);
-            } else {
-                self.rubbing.set(Some((now, x, dir, changes)));
             }
+            RubState::Idle => {}
         }
     }
 }
