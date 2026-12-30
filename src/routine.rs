@@ -1,6 +1,12 @@
 //! Short, interruptible sequences. No long-running timers or delayed callbacks.
 //! A deliberate interaction cancels all remaining beats.
-use crate::behavior::Action::{self, *};
+use crate::{
+    behavior::{
+        Action::{self, *},
+        Trick,
+    },
+    config::{Appearance, Settings},
+};
 use rand::{Rng, rngs::SmallRng};
 
 pub type Sequence = &'static [(Action, f32)];
@@ -14,6 +20,13 @@ const CURL: Sequence = &[(Tilt, 1.1), (Chase, 2.75), (Watch, 1.5)];
 const LAZE: Sequence = &[(Yawn, 1.75), (Loaf, 5.2), (Doze, 2.7)];
 const LOOK: Sequence = &[(Tilt, 2.1), (Watch, 1.7)];
 const STRETCH: Sequence = &[(Stretch, 1.35), (Watch, 1.9)];
+
+pub const DOG_HELLO: Sequence = &[Trick::Paw.beat(), Trick::Wag.beat()];
+pub const DOG_WELCOME: Sequence = &[Trick::Wag.beat(), Trick::Bow.beat(), (Watch, 1.5)];
+pub const DOG_CURIOUS: Sequence = &[Trick::Listen.beat(), Trick::Sniff.beat()];
+const DIG: Sequence = &[Trick::Sniff.beat(), Trick::Dig.beat(), (Tilt, 1.5)];
+const PLAY: Sequence = &[Trick::Bow.beat(), (Chase, 2.75), Trick::Shake.beat()];
+const SHAKE: Sequence = &[Trick::Shake.beat(), (Stretch, 1.35), (Watch, 1.7)];
 
 #[derive(Default)]
 pub struct Routines {
@@ -45,18 +58,30 @@ impl Routines {
         energy: f32,
         trust: f32,
         curiosity: f32,
-        activity: u8,
+        settings: &Settings,
     ) -> Sequence {
-        let play = energy * curiosity * f32::from(activity);
-        let choices = [
-            (GROOM, 1.9),
-            (RELAX, 0.35 + trust * 1.7),
-            (HUNT, play * 1.65),
-            (CURL, play * 1.22),
-            (LAZE, 0.2 + (1. - energy) * 3.),
-            (LOOK, 0.6 + curiosity),
-            (STRETCH, 0.85),
-        ];
+        let play = energy * curiosity * f32::from(settings.activity);
+        let choices = if settings.appearance == Appearance::Westie {
+            [
+                (DOG_CURIOUS, 1.1 + curiosity),
+                (DOG_HELLO, 0.25 + trust * 1.8),
+                (DIG, 0.45 + play * 1.65),
+                (PLAY, play * 1.3),
+                (SHAKE, 0.6 + energy),
+                (RELAX, 0.35 + trust),
+                (LAZE, 0.2 + (1. - energy) * 3.),
+            ]
+        } else {
+            [
+                (GROOM, 1.9),
+                (RELAX, 0.35 + trust * 1.7),
+                (HUNT, play * 1.65),
+                (CURL, play * 1.22),
+                (LAZE, 0.2 + (1. - energy) * 3.),
+                (LOOK, 0.6 + curiosity),
+                (STRETCH, 0.85),
+            ]
+        };
         let available = || {
             choices
                 .iter()
@@ -86,10 +111,24 @@ mod tests {
         assert_eq!(r.next().unwrap().0, Wash);
         r.clear();
         assert!(r.next().is_none());
-        for _ in 0..1000 {
-            let steps = r.choose(&mut rng, 0.65, 0.8, 0.5, 3);
-            assert_ne!(Some(steps[0].0), r.last);
-            r.begin(steps);
+        for appearance in Appearance::ALL {
+            let settings = Settings {
+                appearance,
+                activity: 3,
+                ..Default::default()
+            };
+            for _ in 0..1000 {
+                let steps = r.choose(&mut rng, 0.65, 0.8, 0.5, &settings);
+                assert_ne!(Some(steps[0].0), r.last);
+                for (action, _) in steps {
+                    if appearance == Appearance::Westie {
+                        assert!(!matches!(action, Lick | Wash | Knead | Purr | Meow));
+                    } else {
+                        assert!(!matches!(action, Dog(_)));
+                    }
+                }
+                r.begin(steps);
+            }
         }
     }
 }

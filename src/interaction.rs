@@ -13,6 +13,7 @@ pub enum Zone {
     Belly,
     Paw,
     Tail,
+    Yarn,
 }
 
 #[derive(Default)]

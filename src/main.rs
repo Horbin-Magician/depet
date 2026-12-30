@@ -152,6 +152,7 @@ impl Companion {
         let world = screen.world();
         let x = screen.start_x(settings.location);
         let mut state = Pet::new(world, x, settings.mode, rand::random());
+        state.set_appearance(settings.appearance);
         if settings.location.is_some() {
             state.drop_at(x, 0., [0.; 2]);
         }
@@ -299,6 +300,7 @@ impl Companion {
             }
             self.check_screen = now + Duration::from_millis(500);
         }
+        self.state.set_appearance(settings.appearance);
         self.state.set_mode(settings.mode);
         let available = native.visible()
             && settings.mode != config::Mode::Quiet
@@ -414,7 +416,7 @@ impl Companion {
         }
         if !native.visible() {
             self.voice.stop();
-            self.state.sound = None;
+            self.state.clear_sounds();
             if let Some(layer) = &self.overlay {
                 layer.read(cx).hide();
             }
@@ -450,7 +452,13 @@ impl Companion {
         } else if self.state.on_ledge() && native.issue.get() == Some(NO_WINDOW) {
             native.issue.set(None);
         }
-        if !self.voice.update(self.state.sound.take(), effective) {
+        if !effective.audio || effective.volume == 0 {
+            self.state.clear_sounds();
+        }
+        if !self
+            .voice
+            .update(self.state.sound.take(), self.state.action, effective)
+        {
             native.issue.set(Some("音效播放失败，请检查音频设备"));
         }
         self.rig.appearance = settings.appearance;

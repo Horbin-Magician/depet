@@ -1,13 +1,15 @@
 //! Deterministic pet simulation. No OS time or handles; tests advance it directly.
 use crate::{
-    config::{Mode, Settings},
+    config::{Appearance, Mode, Settings},
     interaction::{Pointer, Zone},
     physics::{Body, PET_MARGIN, STEP, World},
     routine::{self, Routines, Sequence},
 };
 use rand::{Rng, SeedableRng, rngs::SmallRng};
 
+mod canine;
 mod explore;
+pub use canine::{Retrieve, Trick};
 pub use explore::Ledge;
 
 pub(crate) const WALK_SPEED: f32 = 91.;
@@ -47,11 +49,14 @@ pub enum Action {
     Peek,
     Hello,
     Knead,
+    Dog(Trick),
+    Fetch(Retrieve),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sound {
     Mew,
     Purr,
+    Dog(Trick),
 }
 
 pub struct Pet {
@@ -67,9 +72,12 @@ pub struct Pet {
     pub pointer: Pointer,
     pub ball: Option<Body>,
     ball_held: bool,
+    fetch_from: Option<f32>,
     interest: f32,
     pub spin: f32,
     pub sound: Option<Sound>,
+    pending_sound: Option<(f32, Sound)>,
+    appearance: Appearance,
     pub energy: f32,
     pub curiosity: f32,
     pub trust: f32,
@@ -113,9 +121,12 @@ impl Pet {
             sway: 0.,
             ball: None,
             ball_held: false,
+            fetch_from: None,
             interest: 0.,
             spin: 0.,
             sound: None,
+            pending_sound: None,
+            appearance: Appearance::default(),
             energy: 0.92,
             curiosity: 0.5,
             trust: 0.18,
@@ -157,6 +168,9 @@ impl Pet {
             ball.x *= world.width / self.world.width.max(1.);
             ball.confine(world, 17., 34.);
         }
+        if let Some(x) = &mut self.fetch_from {
+            *x = world.limit(*x * world.width / self.world.width.max(1.), PET_MARGIN);
+        }
         self.world = world;
     }
 
@@ -186,9 +200,48 @@ impl Pet {
     }
 
     fn beat(&mut self, (action, duration): (Action, f32)) {
+        self.clear_sounds();
+        if matches!(action, Action::Dog(_)) {
+            self.zone = Zone::Head;
+        }
         self.action = action;
         self.elapsed = 0.;
         self.timer = duration;
+    }
+
+    pub fn clear_sounds(&mut self) {
+        self.sound = None;
+        self.pending_sound = None;
+    }
+
+    pub fn appearance(&self) -> Appearance {
+        self.appearance
+    }
+
+    /// Change the repertoire before handling input. Keep physical motion,
+    /// support, play, sleep and companionship intact across a coat change.
+    pub fn set_appearance(&mut self, appearance: Appearance) {
+        if self.appearance == appearance {
+            return;
+        }
+        self.appearance = appearance;
+        self.fetch_from = None;
+        self.clear_sounds();
+        self.strokes = 0;
+        self.touch_delay = 0.;
+        self.routines = Routines::default();
+        if matches!(
+            self.action,
+            Action::Dog(_)
+                | Action::Fetch(_)
+                | Action::Lick
+                | Action::Wash
+                | Action::Knead
+                | Action::Meow
+                | Action::Purr
+        ) {
+            self.rest();
+        }
     }
 
     fn reset_idle(&mut self) {
@@ -219,8 +272,8 @@ impl Pet {
             self.stay_at = self.body.x;
         }
         if mode == Mode::Quiet {
-            self.ball = None;
-            self.sound = None;
+            self.clear_ball();
+            self.clear_sounds();
             self.body.vx = 0.;
         }
         if self.action == Action::Sleep && mode != Mode::Quiet {
@@ -260,7 +313,7 @@ impl Pet {
     }
 
     pub fn recall(&mut self, x: f32) {
-        self.ball = None;
+        self.clear_ball();
         self.drop_at(x, 105., [0.; 2]);
         self.greeting = self.mode == Mode::Free;
     }
@@ -269,7 +322,7 @@ impl Pet {
         if matches!(self.action, Action::Held) {
             return;
         }
-        self.ball = None;
+        self.clear_ball();
         self.forced_sleep = true;
         if self.action != Action::Air {
             self.start(Action::Sleep, 0.);
@@ -292,7 +345,13 @@ impl Pet {
         if self.focused {
             return false;
         }
-        if self.trust >= 0.68 {
+        if self.appearance == Appearance::Westie {
+            self.routine(if playful || self.trust >= 0.68 {
+                routine::DOG_WELCOME
+            } else {
+                routine::DOG_HELLO
+            });
+        } else if self.trust >= 0.68 {
             self.routine(&[(Action::Hello, 1.46), (Action::Knead, 2.5)]);
         } else if playful {
             self.routine(&[(Action::Hello, 1.46), (Action::Tilt, 1.3)]);
@@ -310,7 +369,18 @@ impl Pet {
         if self.mode == Mode::Quiet || matches!(self.action, Action::Held | Action::Air) {
             return;
         }
+        if zone == Zone::Yarn {
+            self.toss_again();
+            return;
+        }
         self.detour = 0.;
+        // Tapping another part of a dog requests a different trick. Keep
+        // continuous rubs together even when they cross a zone boundary.
+        if self.touch_delay <= 0.
+            || (self.appearance == Appearance::Westie && !stroke && zone != self.zone)
+        {
+            self.strokes = 0;
+        }
         self.zone = zone;
         self.greeting = false;
         self.reset_idle();
@@ -321,19 +391,20 @@ impl Pet {
             self.wake();
             return;
         }
-        if self.touch_delay <= 0. {
-            self.strokes = 0;
-        }
         self.strokes = self.strokes.saturating_add(1);
         self.touch_delay = 1.5;
-        if self.strokes >= 3 || stroke {
-            if self.action != Action::Purr {
+        let petting = self.strokes >= 3 || stroke;
+        if self.appearance == Appearance::Westie {
+            self.dog_touch(zone, petting);
+        } else if petting {
+            let first = self.action != Action::Purr || self.sound == Some(Sound::Purr);
+            self.start(Action::Purr, 2.);
+            if first {
                 self.sound = Some(Sound::Purr);
             }
-            self.start(Action::Purr, 2.);
         } else {
-            self.sound = Some(Sound::Mew);
             self.start(Action::Meow, 1.1);
+            self.sound = Some(Sound::Mew);
         }
     }
 
@@ -356,12 +427,18 @@ impl Pet {
         }
     }
 
+    fn clear_ball(&mut self) {
+        self.ball = None;
+        self.ball_held = false;
+        self.fetch_from = None;
+    }
+
     pub fn toggle_ball(&mut self) {
         if self.mode == Mode::Quiet {
             return;
         }
-        self.ball_held = false;
-        if self.ball.take().is_some() {
+        if self.ball.is_some() {
+            self.clear_ball();
             if matches!(
                 self.action,
                 Action::Walk
@@ -369,6 +446,7 @@ impl Pet {
                     | Action::Reach
                     | Action::Stalk
                     | Action::Bat
+                    | Action::Fetch(_)
                     | Action::Pounce
             ) {
                 self.rest();
@@ -383,10 +461,7 @@ impl Pet {
         } else {
             1.
         };
-        let mut ball = Body::new(self.world.limit(self.body.x + sign * 125., 17.), 95.);
-        ball.launch([sign * 165., 180.], 4);
-        self.ball = Some(ball);
-        self.renew_interest();
+        self.launch_ball(self.body.x + sign * 125., 95., [sign * 165., 180.], 4);
         if !matches!(self.action, Action::Held | Action::Air | Action::Wake) {
             self.rest();
         }
@@ -398,15 +473,34 @@ impl Pet {
         if self.mode == Mode::Quiet || self.forced_sleep {
             return;
         }
+        self.launch_ball(x, y, velocity, 5);
+        self.paw_delay = 0.4;
+        if matches!(
+            self.action,
+            Action::Reach | Action::Stalk | Action::Fetch(_)
+        ) {
+            self.start(Action::Stalk, 0.22);
+        }
+    }
+
+    fn launch_ball(&mut self, x: f32, y: f32, velocity: [f32; 2], bounces: u8) {
         self.ball_held = false;
         self.renew_interest();
+        self.fetch_from = (self.appearance == Appearance::Westie).then_some(self.body.x);
         let mut ball = Body::new(x, y);
         ball.confine(self.world, 17., 34.);
-        ball.launch(velocity, 5);
+        ball.launch(velocity, bounces);
         self.ball = Some(ball);
-        self.paw_delay = 0.4;
-        if matches!(self.action, Action::Reach | Action::Stalk) {
-            self.start(Action::Stalk, 0.22);
+    }
+
+    pub fn toss_again(&mut self) {
+        if let Some(ball) = self.ball {
+            let sign = if ball.x < self.world.width * 0.5 {
+                1.
+            } else {
+                -1.
+            };
+            self.throw_ball(ball.x, ball.y, [315. * sign, 465.]);
         }
     }
 
@@ -419,6 +513,7 @@ impl Pet {
     pub fn grip_ball(&mut self, position: Option<[f32; 2]>) {
         self.ball_held = self.ball.is_some() && position.is_some();
         if let (Some(ball), Some([x, y])) = (&mut self.ball, position) {
+            self.fetch_from = None;
             *ball = Body::new(x, y.max(0.));
             self.renew_interest();
         }
@@ -436,7 +531,13 @@ impl Pet {
             _ => 35,
         };
         match roll {
-            87..=98 if self.trust >= 0.68 && !self.on_ledge() => self.start(Action::Knead, 2.6),
+            87..=98 if self.trust >= 0.68 && !self.on_ledge() => {
+                if self.appearance == Appearance::Westie {
+                    self.routine(routine::DOG_HELLO);
+                } else {
+                    self.start(Action::Knead, 2.6);
+                }
+            }
             _ if self.on_ledge() && roll < 30 => self.start(Action::Drape, 6.5),
             _ if self.on_ledge() && roll < 63 => {
                 let ledge = self.travel.ledge.unwrap();
@@ -463,7 +564,7 @@ impl Pet {
                     self.energy,
                     self.trust,
                     self.curiosity,
-                    settings.activity,
+                    settings,
                 );
                 self.routine(steps);
             }
@@ -496,6 +597,9 @@ impl Pet {
             }
             return;
         }
+        if self.try_retrieve(ball) {
+            return;
+        }
         // A slow ball a short spring away invites a crouch and two-paw
         // pounce. Commit to the landing point so moving a toy can foil it.
         if (66.0..=156.).contains(&dx.abs())
@@ -506,7 +610,14 @@ impl Pet {
             && self.interest > 10.
         {
             self.direction = dx.signum();
-            self.goal = self.world.limit(ball.x - self.direction * 34., PET_MARGIN);
+            let reach = if self.fetch_goal(ball.x).is_some() {
+                Retrieve::REACH
+            } else {
+                34.
+            };
+            self.goal = self
+                .world
+                .limit(ball.x - self.direction * reach, PET_MARGIN);
             self.start(Action::Pounce, 1.27);
             self.paw_delay = 2.1;
         } else if dx.abs() > 49. {
@@ -524,13 +635,14 @@ impl Pet {
     }
 
     fn hit_ball(&mut self) {
-        let Some(ball) = &mut self.ball else {
+        let Some(mut ball) = self.ball else {
             return;
         };
         // A quick throw can already be out of reach by the time the paw lands.
-        if (ball.x - self.body.x).abs() > 52. || ball.y > 36. {
+        if self.fetch_goal(ball.x).is_some() || (ball.x - self.body.x).abs() > 52. || ball.y > 36. {
             return;
         }
+        self.fetch_from = None;
         let sign = if self.body.x < 190. {
             1.
         } else if self.body.x > self.world.width - 190. {
@@ -540,16 +652,24 @@ impl Pet {
         };
         let speed = self.rng.random_range(220.0..420.);
         ball.launch([speed * sign, self.rng.random_range(175.0..310.)], 3);
+        self.ball = Some(ball);
     }
 
     fn step(&mut self, settings: &Settings, cursor: Option<[f32; 2]>) {
         self.elapsed += STEP;
+        if let Some((at, sound)) = self.pending_sound
+            && self.elapsed >= at
+        {
+            self.pending_sound = None;
+            self.sound = Some(sound);
+        }
         self.timer -= STEP;
         self.resume -= STEP;
         self.touch_delay -= STEP;
         self.paw_delay -= STEP;
         self.travel.cooldown -= STEP;
-        if let Some(ball) = &mut self.ball
+        if !self.carrying()
+            && let Some(ball) = &mut self.ball
             && !self.ball_held
         {
             self.interest -= STEP;
@@ -621,6 +741,10 @@ impl Pet {
             if self.action != pose {
                 self.start(pose, 0.);
             }
+            return;
+        }
+        if let Action::Fetch(stage) = self.action {
+            self.retrieve_step(stage);
             return;
         }
         // Count quiet routines towards the rest interval, including when
@@ -713,14 +837,18 @@ impl Pet {
             if self.gaze[0].abs() > 0.07 {
                 self.direction = self.gaze[0].signum();
             }
-            self.start(
-                action,
-                match action {
-                    Action::Flinch => 0.77,
-                    Action::Reach => 1.4,
-                    _ => 1.9,
-                },
-            );
+            if self.appearance == Appearance::Westie && action == Action::Reach {
+                self.routine(routine::DOG_CURIOUS);
+            } else {
+                self.start(
+                    action,
+                    match action {
+                        Action::Flinch => 0.77,
+                        Action::Reach => 1.4,
+                        _ => 1.9,
+                    },
+                );
+            }
         } else if !self.bedtime && self.idle >= sleepy_after - 6.55 && self.action == Action::Sit {
             self.bedtime = true;
             self.routine(routine::BEDTIME);
@@ -777,6 +905,7 @@ impl Pet {
                     | Action::Watch
                     | Action::Chase
                     | Action::Pounce
+                    | Action::Dog(_)
             ) {
                 self.start(Action::Loaf, 8.);
             }
@@ -792,7 +921,12 @@ impl Pet {
             || self.travel.cross.is_some()
             || matches!(
                 self.action,
-                Action::Held | Action::Air | Action::Purr | Action::Meow | Action::Bat
+                Action::Held
+                    | Action::Air
+                    | Action::Purr
+                    | Action::Meow
+                    | Action::Bat
+                    | Action::Dog(_)
             )
         {
             return;
@@ -850,6 +984,7 @@ impl Pet {
     }
 
     pub fn tick(&mut self, dt: f32, settings: &Settings, cursor: Option<[f32; 2]>) {
+        self.set_appearance(settings.appearance);
         self.set_mode(settings.mode);
         if dt > 1.0 {
             self.accumulator = 0.;

@@ -137,7 +137,7 @@ impl Motion {
             0.
         };
         match action {
-            Watch | Purr | Meow | Bat | Land => {
+            Watch | Purr | Meow | Bat | Land | Dog(_) | Fetch(_) => {
                 let breathe = sin(time * 2.4);
                 p.head.z += breathe * 0.7;
                 p.chest.z += breathe * 0.4;
@@ -473,7 +473,7 @@ impl Pose {
                 self.ear_back += 0.65 * k * (0.5 + 0.5 * sin(26. * t));
                 self.head_roll = -0.46 * side * k;
             }
-            Zone::Nose => {
+            Zone::Nose | Zone::Yarn => {
                 self.head.x -= 9. * k;
                 self.head_pitch -= 0.45 * k;
                 self.ear_back += 0.45 * k;
