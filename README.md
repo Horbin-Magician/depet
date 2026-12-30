@@ -35,6 +35,10 @@
 
 在「偏好设置 → 外观」选择「西高地」，右键桌宠打开「狗狗动作」。八个动作都可以直接点选。要听声音，请在「偏好设置 → 互动」开启「互动音效」。它自己活动时会安静地玩耍。
 
+<img src="docs/westie-views.png" width="780" alt="西高地白梗站姿，每隔 45 度一个视角，依次展示正面、侧面和背面的毛发与立耳">
+
+把指针慢慢移到它身边，眼睛会先跟上，头和耳朵再转过来。想看另一侧的脸，可以在「偏好设置 → 外观」里点「转一圈」。
+
 | 动作 | 也可以这样触发 | 开启音效后 |
 | --- | --- | --- |
 | 汪一声 | 点头顶 | 一声清脆的短吠 |
@@ -52,7 +56,12 @@
 
 <img src="docs/fetch.gif" width="620" alt="西高地追上毛线球，低头叼起，转身跑回原位，放下球后摇尾巴">
 
-用 `cargo run --locked --release --example play -- target/fetch.gif --westie` 可重新生成这段动画。
+可用以下命令重新生成展示素材。
+
+```sh
+cargo run --locked --release --example studio -- target/westie --westie --views --turn
+cargo run --locked --release --example play -- target/fetch.gif --westie
+```
 
 ## 选一种陪伴方式
 

@@ -1,6 +1,7 @@
 //! Make the packaged ICO, a transparent character card and an optional orbit.
 //! cargo run --release --example studio -- target/midnight --turn
 //! Add --westie to turn the Westie in its raised-paw preview pose.
+//! Add --views for an eight-angle Westie reference sheet.
 use depet::{
     behavior::Action,
     config::Appearance,
@@ -63,6 +64,28 @@ fn main() -> Result<()> {
     render(&cat, 434)?.save(dir.join("midnight.png"))?;
     cat.thumbnail(Appearance::Westie, 0.);
     render(&cat, 434)?.save(dir.join("westie.png"))?;
+    if std::env::args_os().any(|a| a == "--views") {
+        // Align the head with the spine. This gives true front, side and
+        // back views, unlike the tilted greeting on the preference card.
+        let dog = Rig::still(Action::Watch, 0., -TAU / 4.).with_appearance(Appearance::Westie);
+        let mut sheet = RgbaImage::from_fn(1728, 808, |_, y| {
+            let t = (y % 404) as f32 / 404.;
+            let light = 1. - (2. * t - 1.).powi(2);
+            Rgba([
+                (37. + 20. * light) as u8,
+                (58. + 21. * light) as u8,
+                (67. + 19. * light) as u8,
+                255,
+            ])
+        });
+        for i in 0..8 {
+            cat.studio(&dog, TAU * i as f32 / 8.);
+            let view = render(&cat, 556)?;
+            // Keep the full soft shadow where it crosses a cell boundary.
+            overlay(&mut sheet, &view, i % 4 * 432 - 62, i / 4 * 404 - 76);
+        }
+        sheet.save(dir.join("westie-views.png"))?;
+    }
     if std::env::args_os().any(|a| a == "--turn") {
         let westie = std::env::args_os().any(|a| a == "--westie");
         let name = if westie {
