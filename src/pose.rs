@@ -5,10 +5,11 @@ use crate::{
     config::Appearance,
     interaction::Zone,
 };
-use glam::{Vec3, vec3};
+use glam::{Vec2, Vec3, Vec4, vec2, vec3};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 mod canine;
+pub(crate) use canine::DogGait;
 
 // The original trig helpers calculate in double precision and then narrow.
 pub(crate) fn sin(a: f32) -> f32 {
@@ -60,6 +61,11 @@ pub(crate) struct Pose {
     pub ear_tilt: f32,
     pub tongue: f32,
     pub paw_turn: f32,
+    pub focus: Vec2,
+    pub toe_pitch: Vec4,
+    pub wag: Vec2,
+    /// Lateral travel, vertical travel and twist of the loose hair, in head space.
+    pub ruff: Vec3,
     pub tuck: f32,
     pub squash: f32,
     pub tail_wave: f32,
@@ -75,7 +81,7 @@ pub(crate) struct Motion {
     pub push: f32,
     pub turn: f32,
     pub blink: bool,
-    pub twitch: bool,
+    pub twitch: f32,
     pub gaze: [f32; 2],
     pub zone: Zone,
     pub sway: f32,
@@ -461,7 +467,7 @@ impl Motion {
             if blink {
                 p.eye_open = 0.;
             }
-            if twitch {
+            if twitch > 0. {
                 p.ear_back += 0.3;
             }
         }
@@ -693,6 +699,9 @@ impl Pose {
             velocity.roll_y = 0.;
         }
         let mut goal = motion.target(look);
+        if look == Appearance::Westie {
+            goal.follow_head(velocity, motion.turn);
+        }
         if look == Appearance::Westie && motion.action == Roll {
             // Take the short arc across ±π, including if a roll is
             // repeated or interrupted by another request mid-turn.
@@ -722,6 +731,16 @@ impl Pose {
             roll_x:0.8,0.8; roll_y:0.8,1.; lift:1.,0.8; hip_r:1.,0.6; chest_r:1.,0.6;
             ear_tilt:1.,0.6; tongue:1.1,0.8; paw_turn:1.35,0.9;
             eye_open:2.,1.; mouth:1.4,0.7; tuck:1.2,1.; squash:0.9,0.34; tail_wave:0.6,1.;
+        }
+        if look == Appearance::Westie {
+            // Eyes acquire a target before the neck arrives. The loose
+            // coat follows the skull, settling after it comes to a stop.
+            spring! {
+                focus:2.65,0.87; ruff:0.86,0.61; toe_pitch:1.65,0.85; wag:1.63,0.83;
+            }
+            if let Some(gait) = DogGait::travel(motion.action, motion.elapsed) {
+                self.plant_paws(velocity, &goal, gait);
+            }
         }
         if motion.action == Roll {
             if look == Appearance::Westie {

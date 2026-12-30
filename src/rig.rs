@@ -3,7 +3,7 @@
 use crate::{
     behavior::{Action, Pet, RUN_SPEED, Retrieve, Trick, WALK_SPEED},
     config::Appearance,
-    pose::{Eyes, Motion, Pose, cos, smooth, wrap},
+    pose::{DogGait, Eyes, Motion, Pose, cos, smooth, wrap},
 };
 use rand::Rng;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
@@ -29,6 +29,7 @@ pub struct Rig {
     pub(crate) peek: f32,
     pub notice: Option<crate::timer::Notice>,
     phase: f32,
+    last_x: Option<f32>,
     resting: f32,
     speed: f32,
     turn: f32,
@@ -55,24 +56,33 @@ impl Rig {
     }
 
     fn sample(action: Action, t: f32, heading: f32, appearance: Appearance) -> Self {
-        let gait = match action {
-            Action::Walk if appearance == Appearance::Westie => WALK_SPEED / DEFAULT_SCALE / 55.,
-            Action::Run if appearance == Appearance::Westie => RUN_SPEED / DEFAULT_SCALE / 106.,
-            Action::Fetch(Retrieve::Carry) => Retrieve::SPEED / DEFAULT_SCALE / 106.,
-            Action::Walk => 1.6,
-            Action::Run => 2.6,
-            _ => 1.3,
+        let phase = match (appearance, DogGait::travel(action, t)) {
+            (Appearance::Westie, Some(gait)) => {
+                let speed = match action {
+                    Action::Walk => WALK_SPEED,
+                    Action::Run => RUN_SPEED,
+                    _ => Retrieve::SPEED,
+                };
+                gait.elapsed * speed / (DEFAULT_SCALE * gait.length)
+            }
+            _ => {
+                t * match action {
+                    Action::Walk => 1.6,
+                    Action::Run => 2.6,
+                    _ => 1.3,
+                }
+            }
         };
         let motion = Motion {
             action,
             elapsed: t,
             time: t,
-            phase: t * gait,
+            phase,
             heading,
             push: 0.,
             turn: 0.,
             blink: false,
-            twitch: false,
+            twitch: 0.,
             gaze: [0.; 2],
             zone: Default::default(),
             sway: 0.,
@@ -97,6 +107,7 @@ impl Rig {
             },
             notice: None,
             phase: motion.phase,
+            last_x: None,
             resting: 0.,
             speed: 0.,
             turn: 0.,
@@ -164,6 +175,7 @@ impl Rig {
             Sit if self.resting < 6. => Watch,
             other => other,
         };
+        let previous = self.action;
         self.transition(action);
         let t = pet.elapsed;
         self.elapsed = t;
@@ -232,13 +244,28 @@ impl Rig {
         let push = (unit - self.speed) * (1. - (-9. * dt).exp());
         self.speed += push;
         let gait = match action {
-            Run | Fetch(Retrieve::Carry) if self.appearance == Appearance::Westie => unit / 106.,
             Run => (unit / 120.).clamp(2., 3.4),
             Air => 2.6,
             Chase => 3.4,
             _ => (unit / 55.).clamp(1.1, 2.6),
         };
-        self.phase = (self.phase + gait * dt).fract();
+        let previous_x = self.last_x.replace(pet.body.x);
+        if let (Appearance::Westie, Some(cycle)) = (self.appearance, DogGait::travel(action, t)) {
+            if previous != action || changed {
+                self.phase = 0.;
+            }
+            // Use the displacement from fixed simulation ticks, including
+            // short last steps. Screen changes can reset x discontinuously.
+            let distance = previous_x
+                .map(|x| (x - pet.body.x).abs() / DEFAULT_SCALE)
+                .filter(|&dx| dx <= unit * (dt + 0.04))
+                .unwrap_or(unit * dt);
+            if cycle.elapsed > 0. {
+                self.phase = (self.phase + distance / cycle.length).fract();
+            }
+        } else {
+            self.phase = (self.phase + gait * dt).fract();
+        }
         self.blink -= dt;
         self.twitch -= dt;
         if self.blink < -0.16 {
@@ -256,7 +283,7 @@ impl Rig {
             push: (push / dt / 2200.).clamp(-1., 1.),
             turn: self.turn,
             blink: self.blink < 0.,
-            twitch: self.twitch < 0.,
+            twitch: (-self.twitch).max(0.),
             gaze: pet.gaze,
             zone: pet.zone,
             sway: pet.sway,

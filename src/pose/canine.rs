@@ -4,6 +4,29 @@
 use super::*;
 use crate::behavior::Retrieve;
 
+/// Distance in rig units covered from one plant of a paw to the next.
+/// Picking up the toy includes a standing pivot before forward travel.
+#[derive(Clone, Copy)]
+pub(crate) struct DogGait {
+    pub length: f32,
+    pub elapsed: f32,
+}
+
+impl DogGait {
+    const WALK: f32 = 55.;
+    const GALLOP: f32 = 106.;
+
+    pub fn travel(action: Action, t: f32) -> Option<Self> {
+        let (length, elapsed) = match action {
+            Action::Walk => (Self::WALK, t),
+            Action::Run => (Self::GALLOP, t),
+            Action::Fetch(Retrieve::Carry) => (Self::GALLOP, (t - Retrieve::TURN).max(0.)),
+            _ => return None,
+        };
+        Some(Self { length, elapsed })
+    }
+}
+
 fn envelope(t: f32, start: f32, up: f32, down: f32, end: f32) -> f32 {
     smooth((t - start) / (up - start)) * (1. - smooth((t - down) / (end - down)))
 }
@@ -58,18 +81,26 @@ impl Motion {
             Watch | Land => {
                 p.head_yaw = face * 0.76;
                 p.head_roll = -0.075 * face + 0.04 * sin(1.44 * time);
-                p.head_pitch = 0.26;
+                p.head_pitch = 0.18;
                 if self.action == Watch {
-                    // Briefly offer the far paw, keeping the nearer one planted.
+                    // Shift weight onto the near foot before offering
+                    // the other one. The elbow rises before the paw reaches.
                     let stance = cos(self.heading);
                     p.hr.x -= 3.5 * stance;
                     p.hl.x += 3.5 * stance;
-                    let weight = stance.abs() * smooth((cos(time * 0.86) - 0.69) / 0.26);
+                    let beat = (time + 2.).rem_euclid(11.9) - 2.;
+                    let brace = stance.abs() * envelope(beat, -1.16, -0.62, 0.71, 1.24);
+                    let lift = stance.abs() * envelope(beat, -0.83, -0.37, 0.33, 0.96);
+                    let reach = stance.abs() * envelope(beat, -0.65, -0.18, 0.28, 0.87);
                     let paw = if side > 0. { &mut p.fr } else { &mut p.fl };
-                    *paw += vec3(17., -side * 1.5, 14.) * weight;
-                    p.chest.y += side * 1.35 * weight;
-                    let open = 1. - 0.95 * smooth((-cos(time * 0.86) - 0.12) / 0.45);
-                    p.pant(time, 0.87 * open);
+                    *paw += vec3(17. * reach, -side * 1.5 * lift, 14. * lift);
+                    p.chest.y += side * 2.48 * brace;
+                    p.hip.y += side * 0.93 * brace;
+                    p.head.y += side * (1.12 * brace - 1.7 * reach);
+                    p.head_roll -= side * 0.061 * reach;
+                    p.ear_tilt += side * 0.076 * lift;
+                    let open = 1. - smooth((-cos(time * 0.86 + 0.21 * sin(time)) - 0.12) / 0.45);
+                    p.pant(time, (0.872 + 0.05 * sin(3.1 * time)) * open);
                 } else {
                     p.squash = -0.115 * sin(PI * (t / 0.23).min(1.));
                     p.ear_back = 0.48 * (1. - smooth(t / 0.22));
@@ -285,18 +316,43 @@ impl Motion {
             // Cat-only gestures are cancelled when the appearance changes.
             Lick | Wash | Knead | Purr | Meow => {}
         }
-        if matches!(self.action, Watch | Sit | Tilt | Loaf | Drape) {
-            p.head_yaw += self.gaze[0] * 0.42;
-            p.head_pitch -= self.gaze[1] * 0.26;
+        if matches!(self.action, Watch | Sit | Tilt | Loaf | Drape | Peek) {
+            let target = vec2(self.gaze[0], -self.gaze[1]);
+            // Brief, unequal glances during a long wait. A nearby pointer
+            // or ball takes priority and the eyes lead the head turn.
+            let quiet = 1. - smooth(target.length() * 3.);
+            let now = time.rem_euclid(12.8);
+            let look =
+                envelope(now, 3.18, 3.31, 3.91, 4.32) - 0.7 * envelope(now, 8.4, 8.64, 9.4, 9.69);
+            p.focus = target + vec2(0.54 * look, 0.2 * look.abs()) * quiet;
+            p.head_yaw += target.x * 0.42 + 0.148 * quiet * look;
+            p.head_pitch += target.y * 0.26 + 0.04 * quiet * look.abs();
+            p.head_roll -= 0.076 * p.focus.x;
+            p.ear_tilt -= 0.095 * p.focus.x;
         }
         if matches!(self.action, Watch | Sit | Walk | Loaf | Drape | Peek) {
             if self.blink {
                 p.eye_open = 0.;
+                p.head.z -= 0.43;
             }
-            if self.twitch {
-                p.ear_tilt += side * 0.26;
+            if self.twitch > 0. {
+                // Flick one ear towards a sound, then let it spring back.
+                let t = self.twitch;
+                let ear = if sin(2.1 * (time - t)) > 0. { 1. } else { -1. };
+                let flick = envelope(t, 0., 0.052, 0.097, 0.177)
+                    - 0.24 * envelope(t, 0.145, 0.194, 0.204, 0.25);
+                p.ear_back += 0.23 * flick;
+                p.ear_tilt += ear * 0.24 * flick;
             }
         }
+        // Sample the complete wave before spring integration. Switching
+        // from a gesture clock to the idle clock must never snap the tip.
+        let phase = if matches!(self.action, Dog(_)) {
+            t * 14.2
+        } else {
+            time * 14.2 + 0.42 * sin(2.22 * time)
+        };
+        p.wag = vec2(sin(phase), cos(phase)) * p.tail_wave;
         p
     }
 
@@ -306,57 +362,93 @@ impl Motion {
         match trick {
             Trick::Bark => {
                 p.bark(envelope(t, 0.0, 0.10, 0.16, 0.32));
-                p.head_roll = side * 0.13 * envelope(t, 0.14, 0.34, 0.68, 1.05);
+                // A small recoil in the chest after the bark.
+                let settle = envelope(t, 0.17, 0.29, 0.35, 0.65);
+                p.chest += vec3(-2., 0., -1.3) * settle;
+                p.head_pitch -= 0.086 * settle;
+                p.head_roll = side * 0.14 * envelope(t, 0.15, 0.34, 0.68, 1.05);
+                p.ear_tilt = side * 0.18 * envelope(t, 0.24, 0.37, 0.43, 0.61);
                 p.tail_wave = 0.53;
             }
             Trick::Listen => {
-                let cock =
-                    envelope(t, 0., 0.26, 0.84, 1.16) - 0.56 * envelope(t, 0.94, 1.21, 1.42, 1.71);
-                p.head_roll = side * 0.46 * cock;
-                p.head.y -= side * 3.6 * cock;
-                p.head.x += 2.6 * cock;
-                p.head_pitch = 0.32;
-                p.ear_tilt = 0.26 * side * cock;
-                p.ear_back = 0.18 * cock.abs();
-                p.tail_wave = 0.09;
+                // Locate the sound with the eyes and one ear. The head
+                // follows, pauses and makes a smaller tilt back the other way.
+                let listen =
+                    envelope(t, 0., 0.09, 0.76, 1.01) - 0.57 * envelope(t, 0.89, 1.02, 1.32, 1.56);
+                let cock = envelope(t, 0.06, 0.34, 0.81, 1.20)
+                    - 0.55 * envelope(t, 0.95, 1.26, 1.42, 1.71);
+                p.focus = vec2(side * 0.54 * listen, 0.42 * listen.abs());
+                p.head_roll = side * 0.49 * cock;
+                p.head_yaw += side * 0.11 * cock;
+                p.head += vec3(3.36 * cock, -side * 3.86 * cock, 1.56 * listen.abs());
+                p.head_pitch = 0.25 + 0.112 * cock;
+                p.chest.x += 1.9 * cock;
+                p.ear_tilt = side * (0.31 * cock - 0.24 * (listen - cock));
+                p.ear_back = 0.17 * listen.abs();
+                p.tail_wave = 0.11 - 0.074 * listen.abs();
             }
             Trick::Paw => {
                 p.sit_dog(self.time, side);
-                let lift = envelope(t, 0.10, 0.48, 1.32, 1.75);
-                p.chest.y += side * 3. * lift;
+                let brace = envelope(t, 0.01, 0.28, 1.43, 1.84);
+                let lift = envelope(t, 0.11, 0.46, 1.36, 1.77);
+                let reach = envelope(t, 0.22, 0.56, 1.30, 1.62);
+                p.chest.y += side * 3.85 * brace;
+                p.hip.y += side * 1.25 * brace;
+                // Counterbalance the offered paw over the supporting leg
+                // so the cheek clears the toes as they turn towards us.
+                p.head += vec3(-3.58, side * 4.3, 1.95) * brace;
                 p.head_yaw = 0.84 * face;
-                p.head_roll = -0.19 * side * lift;
+                p.head_roll = -0.22 * side * lift;
+                p.head_pitch -= 0.135 * (brace - reach);
+                p.ear_tilt = 0.15 * side * reach;
                 let paw = if side > 0. { &mut p.fr } else { &mut p.fl };
-                *paw += vec3(27., -6. * side, 23. + 2. * sin(10. * t)) * lift;
-                p.paw_turn = side * lift;
+                let bob = sin((t - 0.55) * 10.) * reach;
+                *paw += vec3(
+                    8. * lift + 18.3 * reach - 0.47 * bob,
+                    -side * (8.2 * lift + 0.76 * bob),
+                    18.67 * lift + 1.61 * bob,
+                );
+                p.paw_turn = side * (0.27 * lift + 0.73 * reach - 0.073 * bob);
                 p.bark(0.83 * envelope(t, 0.41, 0.51, 0.57, 0.71));
                 p.pant(t, 0.74 * envelope(t, 0.60, 0.85, 1.43, 1.78));
                 p.tail_wave = 0.37;
             }
             Trick::Bow => {
-                let invite = envelope(t, 0., 0.35, 1.14, 1.52);
+                let invite = envelope(t, 0.04, 0.35, 1.14, 1.55);
+                let spring = envelope(t, 0., 0.085, 0.125, 0.245);
+                let rise = envelope(t, 1.21, 1.42, 1.45, 1.67);
                 p.bow_dog(invite);
-                p.head.z += 4.5 * invite;
+                p.head.z += 4.5 * invite + 2.61 * (spring + rise);
+                p.chest.x -= 3.2 * spring;
                 p.fl += vec3(6., 3., 0.) * invite;
                 p.fr += vec3(6., -3., 0.) * invite;
+                p.fl.z += 6.7 * spring + 3.5 * rise;
+                p.fr.z += 4.9 * envelope(t, 0.05, 0.17, 0.21, 0.30) + 6.8 * rise;
                 p.head_yaw = face * 0.61;
                 p.hip.y = 3. * invite * sin(14.2 * t);
+                p.ear_back += 0.22 * spring + 0.18 * rise;
                 p.tail_wave = 0.63;
                 p.bark(envelope(t, 0.32, 0.42, 0.47, 0.57) + envelope(t, 0.58, 0.68, 0.74, 0.92));
                 p.pant(t, 0.88 * envelope(t, 0.85, 1.1, 1.38, 1.76));
             }
             Trick::Sniff => {
                 let down = envelope(t, 0., 0.39, 1.48, 1.92);
-                let sniff = down * sin((t - 0.33) * TAU * 4.65);
+                // Five breaths in sniff.wav. Lead the sound by the time
+                // needed to move the muzzle on its damped neck joint.
+                let sniff = [0.411, 0.668, 0.834, 1.049, 1.217]
+                    .into_iter()
+                    .map(|at| 1. - smooth((t - at).abs() / 0.088))
+                    .sum::<f32>();
                 let sweep = sin((t - 0.37) * 5.);
                 p.head += vec3(
-                    5.8 * down + 1.4 * sniff,
+                    5.7 * down + 1.87 * sniff,
                     5. * sweep * down,
-                    -27.5 * down - 1.2 * sniff,
+                    -27.1 * down - 1.56 * sniff,
                 );
-                p.chest += vec3(4., 0., -7.1) * down;
+                p.chest += vec3(4., 1.68 * sweep, -7.1) * down;
                 p.head_yaw += (0.22 * sweep - 0.23 * face) * down;
-                p.head_pitch -= 0.66 * down + 0.045 * sniff;
+                p.head_pitch -= 0.70 * down + 0.077 * sniff;
+                p.focus = vec2(0.35 * sweep, -0.64) * down;
                 p.ear_back = 0.29 * down;
                 p.ear_tilt = side * 0.18 * sweep * down;
                 p.fl.x += 7. * down;
@@ -392,7 +484,7 @@ impl Motion {
                 p.head_yaw += 0.49 * wave(0.025);
                 p.head.y = 6. * wave(0.035);
                 p.ear_back = 0.68 * envelope(t, 0.04, 0.2, 0.63, 1.05);
-                p.ear_tilt = 0.38 * wave(0.081);
+                p.ear_tilt = 0.38 * wave(0.081) - side * 0.21 * envelope(t, 0.92, 1.04, 1.07, 1.26);
                 p.chest.y = 4.2 * wave(0.095);
                 p.hip.y = 3.3 * wave(0.16);
                 p.tail_side = 0.66 * wave(0.22);
@@ -400,11 +492,11 @@ impl Motion {
             }
             Trick::Wag => {
                 let happy = envelope(t, 0., 0.19, 1.69, 2.13);
-                let swing = sin(t * 13.6) * happy;
+                let swing = sin(t * 14.2) * happy;
                 p.hip.y += 4.5 * swing;
                 p.chest.y -= 2. * swing;
                 p.head_roll = side * 0.21 * happy + 0.06 * swing;
-                p.head.z += 2. * swing.abs();
+                p.head.z += 2. * swing * swing;
                 p.tail_wave = 0.19 + 0.59 * happy;
                 p.ear_back = 0.33 * happy;
                 p.pant(t, 0.94 * happy);
@@ -423,12 +515,25 @@ impl Motion {
 }
 
 impl Pose {
+    pub(super) fn follow_head(&mut self, velocity: &Self, turn: f32) {
+        // Motion of the soft extremities is measured relative to the
+        // skull. Limit inertia during a sharp turn or an interrupted roll.
+        let yaw = velocity.head_yaw + 0.5 * turn;
+        self.ruff += vec3(
+            (-0.012 * velocity.head.y - 0.14 * yaw).clamp(-1.62, 1.62),
+            (-0.012 * velocity.head.z - 0.17 * velocity.head_pitch).clamp(-1.48, 1.48),
+            (-0.009 * velocity.head_roll).clamp(-0.082, 0.082),
+        );
+        self.ear_back -= (velocity.head_pitch * 0.038).clamp(-0.14, 0.14);
+        self.ear_tilt += (velocity.head_roll * 0.024 + yaw * 0.023).clamp(-0.18, 0.18);
+    }
+
     fn stand(time: f32) -> Self {
-        let breath = sin(time * 2.44);
+        let breath = sin(time * 2.44 + 0.14 * sin(time * 1.12));
         Self {
             hip: vec3(-18., 0., 30.8),
             chest: vec3(11., 0., 31.7 + 0.42 * breath),
-            head: vec3(24.5, 0., 60. + 0.74 * breath),
+            head: vec3(24.5, 0., 60.9 + 0.74 * breath),
             fl: vec3(13., 8.4, 5.6),
             fr: vec3(13., -8.4, 5.6),
             hl: vec3(-21., 8.6, 5.6),
@@ -436,10 +541,10 @@ impl Pose {
             hip_r: 15.2,
             chest_r: 15.,
             head_pitch: 0.24,
-            tail_base: vec3(-11., 0., 7.),
-            tail_up: 1.29 + 0.052 * sin(1.8 * time),
-            tail_wave: 0.098,
-            tail_side: 0.19 * sin(3.7 * time),
+            tail_base: vec3(-10., 0., 4.45),
+            tail_up: 1.40 + 0.052 * sin(1.8 * time),
+            tail_wave: 0.082 + 0.063 * sin(time * 2.3),
+            tail_side: 0.18 * sin(3.7 * time + 0.24 * sin(2.1 * time)),
             eye_open: 1.,
             ..Self::default()
         }
@@ -454,9 +559,10 @@ impl Pose {
     }
 
     fn pant(&mut self, time: f32, amount: f32) {
-        let breath = sin(time * 20.4 - 1.1) * amount;
-        self.tongue = amount + 0.09 * breath;
-        self.mouth = self.mouth.max(amount + 0.067 * breath);
+        // Five regular exhales follow the first soft attack in pant.wav.
+        let breath = sin(TAU * (time - 0.012) / 0.30 + 0.116 * sin(time * 3.1)) * amount;
+        self.tongue = 0.97 * amount + 0.125 * breath;
+        self.mouth = self.mouth.max(0.96 * amount + 0.098 * breath);
         self.head.z += 0.45 * breath;
     }
 
@@ -536,44 +642,81 @@ impl Pose {
     }
 
     fn stride(&mut self, phase: f32, running: bool) {
-        // During ground contact a foot travels backwards at desktop speed.
-        // At a walk the hind foot leads the opposite forefoot. At a gallop
-        // the forefeet land close together, followed by the hind pair.
-        let (stride, contact, lift) = if running {
-            (106., 0.32, 13.)
+        // The spring can soften the weight of the shoulders. The sole,
+        // however, should hold a fixed spot on the floor throughout stance.
+        let (stride, contact, height) = if running {
+            (DogGait::GALLOP, 0.31, 14.5)
         } else {
-            (55., 0.57, 8.2)
+            (DogGait::WALK, 0.575, 8.15)
         };
-        let step = |offset: f32| {
-            let t = (phase + offset).rem_euclid(1.);
+        let offsets = if running {
+            [0., 0.115, 0.50, 0.615]
+        } else {
+            [0., 0.50, 0.64, 0.14]
+        };
+        let mut pitch = Vec4::ZERO;
+        for (i, paw) in [&mut self.fl, &mut self.fr, &mut self.hl, &mut self.hr]
+            .into_iter()
+            .enumerate()
+        {
+            let t = (phase + offsets[i]).rem_euclid(1.);
             let swing = ((t - contact) / (1. - contact)).max(0.);
-            let x = 0.5 - (t / contact).min(1.) + smooth(swing);
-            vec3(x * contact * stride, 0., lift * sin(PI * swing))
-        };
-        self.fl += step(0.);
-        self.fr += step(if running { 0.09 } else { 0.50 });
-        self.hl += step(if running { 0.51 } else { 0.62 });
-        self.hr += step(if running { 0.60 } else { 0.12 });
-        let angle = TAU * phase;
-        let bob = sin(2. * angle);
-        let sway = sin(angle);
-        if running {
-            self.hip += vec3(2. * sway, 0., 3.2 * sway);
-            self.chest += vec3(-2. * sway, 0., -2.7 * sway);
-            self.head += vec3(4., 0., -8. - 3. * sway);
-            self.lift = 4.2 * (-bob).max(0.);
-            self.tail_up = 0.66 + 0.16 * sway;
-            self.ear_back = 0.34 + 0.14 * bob;
-        } else {
-            self.hip += vec3(0., 1.3 * sway, 1.5 * bob);
-            self.chest += vec3(0., -1.1 * sway, 1.2 * bob);
-            self.head += vec3(1.2 * bob, 0., -4. + 1.8 * sin(2. * angle - 0.55));
-            self.head_roll = 0.058 * sway;
-            self.tail_up = 1.27 + 0.083 * bob;
+            // A Hermite return arc has the same backwards velocity on
+            // both sides of touchdown. Roll off the toes, then reach out.
+            let arc = sin(PI * swing).powi(2);
+            let lift = arc * (1. + 0.22 * cos(PI * swing));
+            let side = paw.y.signum();
+            paw.x += stride * (contact * 0.5 - t + smooth(swing));
+            paw.y += side * 1.3 * arc;
+            paw.z += height * lift * if i < 2 { 1. } else { 0.86 };
+            pitch[i] = -0.67 * sin(TAU * swing) * arc;
         }
-        self.head_pitch = 0.16;
-        self.tail_side = 0.28 * sway;
-        self.tail_wave = 0.15;
+        self.toe_pitch = pitch;
+        let angle = TAU * phase;
+        let sway = sin(angle);
+        let bob = sin(2. * angle);
+        if running {
+            // The back flexes as the hindquarters gather and extend.
+            let flex = sin(angle + 1.13);
+            self.hip += vec3(3.05 * flex, 0.86 * sway, 3.4 * sway);
+            self.chest += vec3(-2.36 * flex, -0.72 * sway, -3.05 * sway);
+            self.head += vec3(4. - 1.8 * flex, 0., -7.4 - 2.9 * sin(angle - 0.38));
+            self.head_pitch = 0.152 + 0.074 * flex;
+            self.tail_up = 0.69 + 0.19 * sin(angle - 0.61);
+            self.ear_back = 0.38 + 0.19 * sin(angle - 1.14);
+            self.ear_tilt = 0.064 * bob;
+        } else {
+            self.hip += vec3(0., 1.46 * sway, 1.49 * bob);
+            self.chest += vec3(0., -1.25 * sway, 1.31 * sin(2. * angle - 0.48));
+            self.head += vec3(
+                1.26 * bob,
+                -1.28 * sway,
+                -3.75 + 1.53 * sin(2. * angle - 1.05),
+            );
+            self.head_roll = 0.059 * sway;
+            self.head_pitch = 0.178 + 0.041 * sin(2. * angle - 0.38);
+            self.ear_back = 0.035 + 0.078 * sin(2. * angle - 1.61);
+            self.tail_up = 1.26 + 0.086 * bob;
+        }
+        self.tail_side = 0.27 * sin(angle - 0.4);
+        self.tail_wave = if running { 0.098 } else { 0.15 };
+    }
+
+    pub(super) fn plant_paws(&mut self, v: &mut Self, goal: &Self, gait: DogGait) {
+        // Cross-fade out of the launch pose, then sample the path
+        // directly to avoid a frame-rate-dependent drag on planted paws.
+        let k = smooth(gait.elapsed / 0.174);
+        for (paw, velocity, target) in [
+            (&mut self.fl, &mut v.fl, goal.fl),
+            (&mut self.fr, &mut v.fr, goal.fr),
+            (&mut self.hl, &mut v.hl, goal.hl),
+            (&mut self.hr, &mut v.hr, goal.hr),
+        ] {
+            *paw = paw.lerp(target, k);
+            *velocity *= 1. - k;
+        }
+        self.toe_pitch = self.toe_pitch.lerp(goal.toe_pitch, k);
+        v.toe_pitch *= 1. - k;
     }
 }
 
@@ -591,6 +734,184 @@ mod tests {
         Rig::still(action, t, WESTIE_HEADING)
             .with_appearance(Appearance::Westie)
             .pose
+    }
+
+    fn westie() -> Pet {
+        let mut pet = Pet::new(
+            World {
+                width: 2000.,
+                height: 600.,
+            },
+            1000.,
+            Mode::Stay,
+            19,
+        );
+        pet.set_appearance(Appearance::Westie);
+        pet
+    }
+
+    #[test]
+    fn planted_paws_hold_their_world_position_even_with_uneven_steps() {
+        use crate::{
+            behavior::{RUN_SPEED, WALK_SPEED},
+            rig::DEFAULT_SCALE,
+        };
+        for (action, speed) in [
+            (Action::Walk, WALK_SPEED),
+            (Action::Run, RUN_SPEED),
+            (Action::Fetch(Retrieve::Carry), Retrieve::SPEED),
+        ] {
+            for fps in [20, 30, 60, 120] {
+                for sign in [-1., 1.] {
+                    let dt = 1. / fps as f32;
+                    let mut pet = westie();
+                    pet.action = action;
+                    pet.direction = sign;
+                    let heading = if sign > 0. { 0. } else { -PI };
+                    let mut rig =
+                        Rig::still(action, 0., heading).with_appearance(Appearance::Westie);
+                    let mut support = [None; 4];
+                    let mut plants = [0; 4];
+                    for tick in 1..=2 * fps {
+                        pet.elapsed += dt;
+                        pet.age += dt;
+                        // Stationary ticks alternate with slightly longer
+                        // steps, independent of the display's refresh rate.
+                        if tick % 6 != 0
+                            && DogGait::travel(action, pet.elapsed).unwrap().elapsed > 0.
+                        {
+                            pet.body.x += sign * speed * dt * 1.09;
+                        }
+                        rig.update(&pet, dt);
+                        if pet.elapsed < 0.7 {
+                            continue;
+                        }
+                        let p = rig.pose;
+                        for (i, foot) in [p.fl, p.fr, p.hl, p.hr].into_iter().enumerate() {
+                            let x = pet.body.x + sign * foot.x * DEFAULT_SCALE;
+                            if foot.z == 5.6 {
+                                if let Some(last) = support[i] {
+                                    let slide: f32 = x - last;
+                                    assert!(
+                                        slide.abs() < 0.001,
+                                        "{action:?} {fps} Hz paw {i}: {slide}"
+                                    );
+                                    plants[i] += 1;
+                                }
+                                assert!(p.toe_pitch[i].abs() < 1e-5);
+                                support[i] = Some(x);
+                            } else {
+                                support[i] = None;
+                            }
+                        }
+                    }
+                    assert!(
+                        plants.iter().all(|&n| n >= 1),
+                        "{action:?} {fps} Hz: {plants:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn eyes_lead_the_turn_and_the_ruff_settles_afterwards() {
+        let mut pet = westie();
+        pet.action = Action::Watch;
+        pet.gaze = [1., -0.5];
+        let mut rig =
+            Rig::still(Action::Watch, 0., WESTIE_HEADING).with_appearance(Appearance::Westie);
+        let before = rig.pose.head_yaw;
+        let mut peak = 0f32;
+        for tick in 0..105 {
+            if tick == 30 {
+                pet.gaze = [0., 0.];
+            }
+            pet.age += 1. / 60.;
+            pet.elapsed += 1. / 60.;
+            rig.update(&pet, 1. / 60.);
+            if tick == 2 {
+                let p = rig.pose;
+                assert!(p.focus.y > 0.2 && p.focus.x > 0.5);
+                assert!((p.head_yaw - before) / 0.42 < p.focus.x * 0.7);
+            }
+            peak = peak.max(rig.pose.ruff.x.abs());
+        }
+        assert!((0.2..1.65).contains(&peak), "{peak}");
+        assert!(rig.pose.ruff.x.abs() < 0.02);
+        assert!(rig.pose.focus.length() < 0.01);
+    }
+
+    #[test]
+    fn interrupting_a_wag_does_not_teleport_the_tail_to_the_idle_phase() {
+        for offset in [0.1, 0.8, 1.42, 1.93, 7.56] {
+            let mut pet = westie();
+            pet.action = Action::Dog(Trick::Wag);
+            pet.age = offset;
+            let mut rig = Rig::still(pet.action, 0., WESTIE_HEADING);
+            let dt = 1. / 60.;
+            let mut speeds = Vec::new();
+            let mut prev = rig.pose.wag;
+            for i in 0..85 {
+                if i == 36 {
+                    pet.action = Action::Watch;
+                    pet.elapsed = 0.;
+                }
+                pet.elapsed += dt;
+                pet.age += dt;
+                rig.update(&pet, dt);
+                let next = rig.pose.wag;
+                speeds.push((next - prev).length());
+                if i == 31 {
+                    assert!(next.length() > 0.52);
+                }
+                prev = next;
+            }
+            assert!(
+                speeds[35..49].iter().all(|&s| s < 0.31),
+                "{:?}",
+                &speeds[35..49]
+            );
+            assert!(prev.length() < 0.18);
+        }
+    }
+
+    #[test]
+    fn breathing_and_scenting_follow_their_recorded_beats() {
+        for (trick, peaks) in [
+            (Trick::Sniff, [0.48, 0.74, 0.90, 1.12, 1.28]),
+            (Trick::Wag, [0.42, 0.72, 1.02, 1.32, 1.62]),
+        ] {
+            let mut pet = westie();
+            pet.action = Action::Dog(trick);
+            let mut rig =
+                Rig::still(Action::Watch, 0., WESTIE_HEADING).with_appearance(Appearance::Westie);
+            for fps in [30, 60] {
+                pet.elapsed = 0.;
+                let mut signal = Vec::new();
+                let dt = 1. / fps as f32;
+                for tick in 0..fps * 2 {
+                    pet.elapsed = tick as f32 * dt;
+                    pet.age += dt;
+                    rig.update(&pet, dt);
+                    signal.push(if trick == Trick::Sniff {
+                        -rig.pose.head_pitch
+                    } else {
+                        rig.pose.tongue
+                    });
+                }
+                for peak in peaks {
+                    let crest = (1..signal.len() - 1)
+                        .filter(|&i| signal[i] > signal[i - 1] && signal[i] >= signal[i + 1])
+                        .map(|i| (i as f32 * dt - peak).abs())
+                        .fold(f32::INFINITY, f32::min);
+                    assert!(
+                        crest <= 0.055,
+                        "{trick:?} at {peak}s, {fps} Hz: gap {crest}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
