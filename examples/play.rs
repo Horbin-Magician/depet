@@ -1,9 +1,10 @@
 //! Export a short, silent demonstration using the real pet, toy physics and
 //! D3D renderer. Only the user's hand moving the toy is scripted.
 //! cargo run --release --locked --example play -- target/play.gif
+//! cargo run --release --locked --example play -- target/fetch.gif --westie
 use depet::{
     behavior::{Action, Pet},
-    config::{Mode, Settings},
+    config::{Appearance, Mode, Settings},
     model::{FOOT, Model, Renderer, SIDE, SurfaceBuffer},
     physics::World,
     rig::Rig,
@@ -39,42 +40,49 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         width: WIDTH,
         height: HEIGHT,
     };
-    let mut cat = Pet::new(world, 268., Mode::Stay, 123);
+    let dog = std::env::args_os().any(|arg| arg == "--westie");
+    let mut pet = Pet::new(world, if dog { 308. } else { 268. }, Mode::Stay, 123);
     let s = Settings {
+        appearance: if dog {
+            Appearance::Westie
+        } else {
+            Appearance::Midnight
+        },
         mode: Mode::Stay,
         ..Default::default()
     };
-    let mut rig = Rig::still(Action::Watch, 0., -0.8);
+    let mut rig = Rig::still(Action::Watch, 0., -0.8).with_appearance(s.appearance);
     let mut renderer = Renderer::new()?;
     let mut body = SurfaceBuffer::default();
     let mut toy = SurfaceBuffer::default();
     let mut model = Model::default();
     let backdrop = RgbaImage::from_fn(px(WIDTH) as u32, px(HEIGHT) as u32, |_, y| {
-        if i64::from(y) < px(FLOOR) {
-            Rgba([233, 235, 241, 255])
-        } else {
-            Rgba([222, 225, 233, 255])
-        }
+        Rgba(match (dog, i64::from(y) < px(FLOOR)) {
+            (true, true) => [53, 74, 83, 255],
+            (true, false) => [63, 85, 95, 255],
+            (false, true) => [233, 235, 241, 255],
+            (false, false) => [222, 225, 233, 255],
+        })
     });
     let step = 1. / 60.;
-    for i in -90..540 {
+    for i in -90..if dog { 438 } else { 540 } {
         let time = i as f32 * step;
-        match i {
-            18 => cat.toggle_ball(),
-            210 => cat.throw_ball(135., 4., [0., 0.]),
-            384 => cat.toggle_ball(),
+        match (i, dog) {
+            (18, true) => pet.throw_ball(245., 77., [-189., 137.]),
+            (18, false) | (384, _) => pet.toggle_ball(),
+            (210, false) => pet.throw_ball(135., 4., [0., 0.]),
             _ => {}
         }
-        if (18..210).contains(&i) {
+        if !dog && (18..210).contains(&i) {
             let t = (time - 0.3) / 3.2;
             let high = (PI * t).sin().max(0.);
-            cat.grip_ball(Some([
+            pet.grip_ball(Some([
                 135. + high * (70. + 12. * (t * PI * 4.).sin()),
                 4. + high * 89.,
             ]));
         }
-        cat.tick(step, &s, None);
-        rig.update(&cat, step);
+        pet.tick(step, &s, None);
+        rig.update(&pet, step);
         if i < 0 || i % 3 != 0 {
             continue;
         }
@@ -85,11 +93,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         overlay(
             &mut frame,
             &pixels,
-            px(cat.body.x - SIDE * 0.5),
-            px(FLOOR - cat.body.y - FOOT),
+            px(pet.body.x - SIDE * 0.5),
+            px(FLOOR - pet.body.y - FOOT),
         );
-        if let Some(ball) = cat.ball {
-            model.yarn(cat.spin);
+        if let Some(ball) = pet.ball.filter(|_| !pet.carrying()) {
+            model.yarn(pet.spin);
             let n = px(34.) as u32;
             let pixels = sprite(renderer.draw(&mut toy, &model, n)?, n);
             overlay(

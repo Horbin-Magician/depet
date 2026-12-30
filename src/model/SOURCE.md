@@ -11,8 +11,10 @@
 | Effects.cs、Languages/zh-Hans.json | 喵叫气泡、爱心、睡眠和拍击标记 |
 | promo/main.swift | 角色海报中 Midnight 的站姿、时间点和方向 |
 
-西高地白梗按第 5 版参考图设计，沿用现有的动作骨架。`westie.rs` 构建立耳、额前翘毛、两侧腮毛、分瓣的下巴、前伸的口鼻和短尾，调整站姿和抬爪动作。`westie.hlsl` 处理白毛、耳廓、金色眼圈和爪尖，在口鼻表面绘制鼻梁、笑脸与舌头。点击判定和着色器使用相同的曲面深度计算，两侧下垂的毛束都属于下巴。
+西高地白梗延续项目的第 5 版参考图。立耳、深色眼缘、黑鼻、向外生长的腮毛和根粗尖细的直尾参考[美国西高地白梗俱乐部的犬种标准](https://westieclubamerica.com/about-westies/Official-Standard-West-Highland-White-Terrier.pdf)。角色由程序构建，未嵌入外部照片。`westie.rs` 构造毛束、耳朵、口鼻、四肢和尾巴。`westie.hlsl` 绘制毛流、内耳、带高光的深棕眼睛、随张口幅度变化的舌头和爪垫。点击判定与着色器使用相同的曲面深度计算。
 
-`build.rs` 将 `westie.hlsl` 引入 `cat.hlsl`，让 Windows 和 macOS 使用同一份角色着色代码。macOS 构建提取角色着色和 `lighting.hlsl` 中的毛线纹理函数，结合 `src/macos/shaders.metal` 的 Metal 入口生成内嵌源码。毛线球用解析球面投影。角色、偏好设置头像和程序图标共用投影数据。气泡和反应标记由 Core Graphics 绘制。
+`src/pose/canine.rs` 为西高地计算步态、抬爪、摇尾、侧翻、呼吸和玩球等姿态。`src/behavior/canine.rs` 负责编排动作、取球与发声时间。犬吠、哼唧、轻喘、嗅闻、刨地和抖毛等音效由 OpenAI Sound 生成，在本地剪辑、调整电平并转换为 24 kHz 单声道 PCM。
+
+`build.rs` 将 `westie.hlsl` 和 `yarn.hlsl` 引入 `cat.hlsl`，让 Windows 和 macOS 使用同一份角色着色代码。自由滚动和叼在嘴里的毛线球使用相同的纹理、光照和转角。macOS 构建结合 `src/macos/shaders.metal` 的 Metal 入口生成内嵌源码。气泡和动作线由 Windows GDI+ 或 macOS Core Graphics 绘制，独立于鼠标命中区域。
 
 源目录仅用于读取。打包后的程序可离线运行，运行时不加载外部 C# 项目。所提供的版本未附明确的授权文件，当前交付仅在本地使用，未对外发布。
