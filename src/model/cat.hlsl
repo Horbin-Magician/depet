@@ -20,6 +20,7 @@ float smin(float a, float b, float k) { if (k < .01) return min(a, b); float h =
 float cover(float d, float aa) { return clamp(.5 - d / aa, 0.0, 1.0); }
 float hash(float2 p) { return frac(sin(dot(p, float2(41.3, 289.1))) * 43758.5); }
 
+#include "yarn.hlsl"
 #include "westie.hlsl"
 
 float4 shade(float2 at) {

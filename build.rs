@@ -51,10 +51,16 @@ fn compile_shader(out: &Path, source: &[u8], name: &str, entry: PCSTR, profile: 
 fn character_source() -> String {
     println!("cargo:rerun-if-changed=src/model/cat.hlsl");
     println!("cargo:rerun-if-changed=src/model/westie.hlsl");
-    include_str!("src/model/cat.hlsl").replace(
-        r#"#include "westie.hlsl""#,
-        include_str!("src/model/westie.hlsl"),
-    )
+    println!("cargo:rerun-if-changed=src/model/yarn.hlsl");
+    include_str!("src/model/cat.hlsl")
+        .replace(
+            r#"#include "westie.hlsl""#,
+            include_str!("src/model/westie.hlsl"),
+        )
+        .replace(
+            r#"#include "yarn.hlsl""#,
+            include_str!("src/model/yarn.hlsl"),
+        )
 }
 
 #[cfg(windows)]
@@ -65,7 +71,11 @@ fn main() {
     println!("cargo:rerun-if-changed=src/model/lighting.hlsl");
     let source = character_source();
     let cat = source.as_bytes();
-    let props = include_bytes!("src/model/lighting.hlsl");
+    let props = include_str!("src/model/lighting.hlsl").replace(
+        r#"#include "yarn.hlsl""#,
+        include_str!("src/model/yarn.hlsl"),
+    );
+    let props = props.as_bytes();
     // Match the original Windows shader entry points, profiles and compiler flags.
     compile_shader(&out, cat, "cat.vs", s!("vs"), s!("vs_4_0"));
     compile_shader(&out, cat, "cat.ps", s!("fs"), s!("ps_4_0"));
@@ -159,7 +169,6 @@ fn main() {
 #[cfg(target_os = "macos")]
 fn metal_source() {
     let cat = character_source();
-    let yarn = include_str!("src/model/lighting.hlsl");
     let template = include_str!("src/macos/shaders.metal");
     let structs = cat.split_once("cbuffer C0").unwrap().0;
     let math = &cat[cat.find("float cross2").unwrap()..cat.find("float4 fs(").unwrap()];
@@ -179,14 +188,9 @@ fn metal_source() {
         .replace("((float3)(.33))", "float3(.33)")
         .replace("((float3)(.1))", "float3(.1)");
     let fs = &cat[cat.find("float4 c = shade(pos.xy)").unwrap()..];
-    let yarn = &yarn[yarn.find("float fillDistance").unwrap()..yarn.find("float4 shade").unwrap()];
     let source = template
         .replace("// CAT_MATH", &format!("{structs}\n{math}"))
         .replace("// CAT_FRAGMENT", fs)
-        .replace(
-            "// YARN_MATH",
-            &yarn.replace("thread", "strand").replace("mix", "blend"),
-        )
         .replace("lerp(", "mix(")
         .replace("frac(", "fract(");
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
