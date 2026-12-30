@@ -1,6 +1,10 @@
 //! Draw above the original premultiplied frame. Preserve its silhouette for
 //! hit testing so text, hearts, and other decorations never consume clicks.
-use depet::{behavior::Action, model::Reaction, timer::NOTICE_SECONDS};
+use depet::{
+    behavior::{Action, Trick},
+    model::{Reaction, Stroke},
+    timer::NOTICE_SECONDS,
+};
 use std::ffi::{CString, c_char};
 
 unsafe extern "C" {
@@ -11,6 +15,7 @@ unsafe extern "C" {
         kind: i32,
         time: f32,
         label: *const c_char,
+        strokes: *const Stroke,
     ) -> bool;
 }
 
@@ -32,6 +37,7 @@ impl Effects {
         if !(1..=4096).contains(&side) || body.len() != (side * side * 4) as usize {
             return None;
         }
+        let strokes = r.strokes();
         let (kind, time, text) = if let Some(n) = r.notice {
             let alpha = (n.age / 0.18)
                 .min((NOTICE_SECONDS - n.age) / 0.38)
@@ -39,9 +45,11 @@ impl Effects {
             (0, alpha, n.cue.label())
         } else {
             match r.action {
-                Action::Meow => (1, r.t, r.appearance.call()),
+                Action::Meow | Action::Dog(Trick::Bark) => (1, r.t, r.appearance.call()),
                 Action::Sleep if r.t > 1.2 => (2, r.t, "Z"),
                 Action::Purr => (3, r.t, ""),
+                Action::Dog(Trick::Wag) => (5, r.t, ""),
+                _ if strokes.is_some() => (6, r.t, ""),
                 Action::Bat if (0.09..0.39).contains(&r.t) => (4, r.t, ""),
                 _ => return None,
             }
@@ -53,8 +61,8 @@ impl Effects {
             r.origin[1],
             r.head_x,
             r.ear_y,
-            r.paw[0],
-            r.paw[1],
+            r.anchor[0],
+            r.anchor[1],
             r.heading,
         ];
         original.clear();
@@ -67,6 +75,7 @@ impl Effects {
                 kind,
                 time,
                 text.as_ptr(),
+                strokes.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
             )
         }
         .then_some(())

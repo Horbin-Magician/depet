@@ -3,7 +3,7 @@
 #[path = "westie.rs"]
 mod westie;
 use crate::{
-    behavior::Action,
+    behavior::{Action, Trick},
     config::Appearance,
     pose::{Pose, cos, sin},
     rig::{DEFAULT_SCALE, Rig},
@@ -32,7 +32,7 @@ pub(super) struct Prim {
 impl Prim {
     /// Conservative overlap in the shader's unscaled coordinates. Keep
     /// room for the blended seams, the outline and the soft ground shadow.
-    pub(super) fn overlaps(&self, [l, b, r, t]: [f32; 4]) -> bool {
+    fn overlaps(&self, [l, b, r, t]: [f32; 4]) -> bool {
         let radius = self.a[3].max(self.b[3]);
         let body = radius + 24.;
         let shadow = radius * 0.85 + 32.;
@@ -90,6 +90,7 @@ enum Part {
     Muzzle = 12,
     Nose,
     Beard,
+    Yarn,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -136,7 +137,7 @@ pub struct Reaction {
     pub heading: f32,
     pub head_x: f32,
     pub ear_y: f32,
-    pub paw: [f32; 2],
+    pub anchor: [f32; 2],
     pub scale: f32,
     pub origin: [f32; 2],
 }
@@ -297,6 +298,26 @@ impl Builder<'_> {
 }
 
 impl Frame {
+    #[cfg(windows)]
+    pub(super) fn tile(&self, area: [f32; 4], active: &mut [Prim; CAPACITY]) -> usize {
+        let westie = self.uniforms.p3[2] == westie::STYLE;
+        let mut count = 0;
+        let mut rest = self.prims.as_slice();
+        while let Some(first) = rest.first() {
+            // westie.hlsl combines each leg's three distances and reads
+            // its depth at the paw. Cull the complete leg as a unit.
+            let id = first.info[0] as u8;
+            let leg = westie && (id == Part::ForeLeg as u8 || id == Part::HindLeg as u8);
+            let (group, next) = rest.split_at(if leg { 3 } else { 1 });
+            if group.iter().any(|p| p.overlaps(area)) {
+                active[count..count + group.len()].copy_from_slice(group);
+                count += group.len();
+            }
+            rest = next;
+        }
+        count
+    }
+
     // Match the tapered capsules in cat.hlsl. Use the surface closest
     // to the camera, falling back to the nearest segment on the rim.
     pub(super) fn pick(&self, [x, y]: [f32; 2]) -> crate::interaction::Zone {
@@ -357,6 +378,7 @@ impl Frame {
                     }
                 }
                 i if i == Part::Nose as u8 => Zone::Nose,
+                i if i == Part::Yarn as u8 => Zone::Yarn,
                 i if i == Part::Beard as u8 => Zone::Chin,
                 i if i == Part::Muzzle as u8 => {
                     if normal.dot(up) < -0.25 * r {
@@ -378,11 +400,7 @@ impl Frame {
 
     pub fn build(&mut self, rig: &Rig, orbit: f32, crop: Crop) {
         let westie = rig.appearance == Appearance::Westie;
-        let p = if westie {
-            &westie::pose(rig.pose, rig.heading, rig.age)
-        } else {
-            &rig.pose
-        };
+        let p = &rig.pose;
         self.crop = crop;
         self.prims.clear();
         let mut b = Builder {
@@ -430,8 +448,17 @@ impl Frame {
             whole,
         );
         let accessory = if westie {
+            b.westie_coat(p, dorsal);
             // Share the projected highlight center across both nose volumes.
             let nose = b.westie_head(h, up, forward, p);
+            b.westie_legs(p);
+            b.westie_tail(p, rig.age);
+            if matches!(crop, Crop::Desktop) {
+                b.westie_floor(p, rig.action == Action::Dog(Trick::Dig));
+            }
+            if let Some(spin) = rig.yarn_spin {
+                b.carried_yarn(h(36., 0., -31.), spin, matches!(crop, Crop::Desktop));
+            }
             b.camera.project(b.camera.world(nose)).extend(0.).to_array()
         } else {
             b.add(
@@ -464,30 +491,34 @@ impl Frame {
                     [0.5, 1., side],
                 );
             }
+            b.leg(p.chest + vec3(0., 6., -3.), p.fl, true);
+            b.leg(p.chest + vec3(0., -6., -3.), p.fr, true);
+            b.leg(p.hip + vec3(-1., 7., -3.), p.hl, false);
+            b.leg(p.hip + vec3(-1., -7., -3.), p.hr, false);
+            b.tail(p, rig.age);
             color(0xd8392f)
         };
-        b.leg(p.chest + vec3(0., 6., -3.), p.fl, true);
-        b.leg(p.chest + vec3(0., -6., -3.), p.fr, true);
-        b.leg(p.hip + vec3(-1., 7., -3.), p.hl, false);
-        b.leg(p.hip + vec3(-1., -7., -3.), p.hr, false);
-        if westie {
-            b.westie_tail(p, rig.age);
-        } else {
-            b.tail(p, rig.age);
-        }
 
         let camera = &b.camera;
         let center = camera.project(camera.world(h(1.2, 0., 0.)));
         self.reaction = if !rig.quiet
             && matches!(crop, Crop::Desktop)
             && (rig.notice.is_some()
-                || matches!(
-                    rig.action,
-                    Action::Meow | Action::Purr | Action::Bat | Action::Sleep
-                )) {
+                || Reaction::visible(rig.action, rig.elapsed, camera.direction(forward).z > 0.))
+        {
             let flat = |pt| camera.project(camera.world(pt)).truncate() + camera.origin;
             let t = ((p.fr.x - p.fl.x) / 12. + 0.5).clamp(0., 1.);
-            let paw = flat(p.fl + (p.fr - p.fl) * t + vec3(5., 0., -4.));
+            let anchor = match rig.action {
+                Action::Bat | Action::Dog(Trick::Sniff) if westie => {
+                    Vec2::from_slice(&accessory) + camera.origin
+                }
+                Action::Dog(Trick::Shake) => center.truncate() + camera.origin,
+                Action::Dog(Trick::Dig) => {
+                    let left = Reaction::dig_phase(rig.elapsed) % 2. < 1.;
+                    flat(if left { p.fl } else { p.fr }) - vec2(0., 6.)
+                }
+                _ => flat(p.fl + (p.fr - p.fl) * t + vec3(5., 0., -4.)),
+            };
             Some(Reaction {
                 appearance: rig.appearance,
                 notice: rig.notice,
@@ -496,41 +527,41 @@ impl Frame {
                 heading: rig.yaw() + orbit,
                 head_x: center.x + camera.origin.x,
                 ear_y: flat(h(-4., 13., 38.)).y.max(flat(h(-4., -13., 38.)).y),
-                paw: paw.to_array(),
+                anchor: anchor.to_array(),
                 scale: 1.,
                 origin: camera.origin.to_array(),
             })
         } else {
             None
         };
-        let fur = color(if westie { 0xfffcf8 } else { 0x050505 });
+        let fur = color(if westie { 0xfffdf8 } else { 0x050505 });
         self.uniforms = Uniforms {
             view: [0., 0., b.prims.len() as f32, rig.age],
             head_c: center
-                .extend(if westie { 22. } else { 19. * HEAD_SCALE })
+                .extend(if westie { 22.6 } else { 19. * HEAD_SCALE })
                 .to_array(),
             head_f: camera.direction(forward).extend(0.).to_array(),
             head_l: camera.direction(left).extend(0.).to_array(),
             head_u: camera.direction(up).extend(0.).to_array(),
             fur,
-            fur2: color(if westie { 0xcdccd1 } else { 0x2a2a2a }),
-            eye: color(if westie { 0xeab443 } else { 0xe5b437 }),
-            pupil: color(if westie { 0x181419 } else { 0x050505 }),
-            outline: color(if westie { 0x50494c } else { 0xfafaf7 }),
-            inner: color(if westie { 0xdfafa0 } else { 0x161616 }),
+            fur2: color(if westie { 0xb4b6c7 } else { 0x2a2a2a }),
+            eye: color(if westie { 0x875136 } else { 0xe5b437 }),
+            pupil: color(if westie { 0x211c24 } else { 0x050505 }),
+            outline: color(if westie { 0x49434d } else { 0xfafaf7 }),
+            inner: color(if westie { 0xdb8880 } else { 0x161616 }),
             line: if westie {
-                color(0x93827d)
+                color(0x827786)
             } else {
                 fur.map(|v| v + (1. - v) * 0.26)
             },
             accessory,
             p1: [
                 0.,
-                if westie { 4. } else { 3.4 },
+                if westie { westie::BORDER } else { 3.4 },
                 rig.eyes as u8 as f32,
                 p.eye_open,
             ],
-            p2: [p.mouth, -1., 0., if westie { 0.92 } else { 1. }],
+            p2: [p.mouth, if westie { p.tongue } else { -1. }, 0., 1.],
             p3: [
                 0.17 * rig.shadow,
                 if westie { 0.775 } else { 0.68 },
@@ -637,6 +668,29 @@ mod tests {
                 .unwrap();
             assert!(tip.distance(center.truncate()) > u.head_c[3]);
             assert_eq!(frame.pick([tip.x * scale, 1. - tip.y * scale]), Zone::Chin);
+        }
+    }
+
+    #[test]
+    fn carried_toy_is_clickable_in_front_and_occluded_behind_the_dog() {
+        use crate::behavior::Retrieve;
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let rig = Rig::still(Action::Fetch(Retrieve::Carry), 0.85, -PI);
+        let mut frame = Frame::default();
+        for angle in [0., FRAC_PI_2, PI, -FRAC_PI_2] {
+            frame.build(&rig, angle, Crop::Desktop);
+            let toy = frame
+                .prims
+                .iter()
+                .find(|p| p.info[0] == Part::Yarn as u8 as f32)
+                .unwrap();
+            let scale = frame.crop.scale(1.);
+            let hit = frame.pick([toy.a[0] * scale, 1. - toy.a[1] * scale]);
+            assert_eq!(
+                hit == Zone::Yarn,
+                angle != -FRAC_PI_2,
+                "view {angle} hit {hit:?}"
+            );
         }
     }
 

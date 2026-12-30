@@ -1,8 +1,14 @@
 //! Midnight's joint targets and damped motion, adapted from the supplied
 //! Cat Cursor Windows Pose.cs. Coordinates are forward, left, up.
-use crate::{behavior::Action, interaction::Zone};
+use crate::{
+    behavior::{Action, Trick},
+    config::Appearance,
+    interaction::Zone,
+};
 use glam::{Vec3, vec3};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+mod canine;
 
 // The original trig helpers calculate in double precision and then narrow.
 pub(crate) fn sin(a: f32) -> f32 {
@@ -51,8 +57,9 @@ pub(crate) struct Pose {
     pub chest_r: f32,
     pub eye_open: f32,
     pub mouth: f32,
-    pub attention: f32,
-    pub pant: f32,
+    pub ear_tilt: f32,
+    pub tongue: f32,
+    pub paw_turn: f32,
     pub tuck: f32,
     pub squash: f32,
     pub tail_wave: f32,
@@ -92,9 +99,15 @@ fn foot(phase: f32, amplitude: f32, lift: f32) -> Vec3 {
 }
 
 impl Motion {
-    pub fn eyes(self) -> Eyes {
+    pub fn eyes(self, appearance: Appearance) -> Eyes {
         use Action::*;
         match self.action {
+            Dog(Trick::Shake) if (0.16..0.92).contains(&self.elapsed) => Eyes::Closed,
+            Dog(Trick::Wag) if (0.18..1.79).contains(&self.elapsed) => Eyes::Happy,
+            Dog(Trick::Paw) if (0.54..0.91).contains(&self.elapsed) => Eyes::Happy,
+            Roll if appearance == Appearance::Westie && (0.38..0.94).contains(&self.elapsed) => {
+                Eyes::Happy
+            }
             Sleep if self.elapsed > 0.8 => Eyes::Closed,
             Purr | Meow | Nuzzle | Knead => Eyes::Happy,
             Hello if (0.28..1.14).contains(&self.elapsed) => Eyes::Happy,
@@ -108,7 +121,14 @@ impl Motion {
         }
     }
 
-    pub fn target(self) -> Pose {
+    pub fn target(self, appearance: Appearance) -> Pose {
+        match appearance {
+            Appearance::Midnight => self.cat_target(),
+            Appearance::Westie => self.canine_target(),
+        }
+    }
+
+    fn cat_target(self) -> Pose {
         use Action::*;
         let Self {
             action,
@@ -125,17 +145,6 @@ impl Motion {
             sway,
         } = self;
         let mut p = Pose::rest();
-        // These weights let the Westie ease out of its paw lift and pant
-        // through the same springs as the other channels.
-        p.attention = if action == Watch { 1. } else { 0. };
-        p.pant = if matches!(
-            action,
-            Watch | Sit | Walk | Run | Tilt | Hello | Meow | Purr | Reach | Nuzzle
-        ) {
-            1.
-        } else {
-            0.
-        };
         match action {
             Watch | Purr | Meow | Bat | Land | Dog(_) | Fetch(_) => {
                 let breathe = sin(time * 2.4);
@@ -668,11 +677,14 @@ impl Pose {
 
     /// Per-channel speed and damping. Apply springs by field so this does
     /// not depend on struct padding or on glam's SIMD representation.
-    pub fn advance(&mut self, velocity: &mut Self, motion: Motion, dt: f32) {
+    pub fn advance(&mut self, velocity: &mut Self, motion: Motion, look: Appearance, dt: f32) {
         use Action::*;
         let rate = match motion.action {
+            Dog(Trick::Shake) => 54.,
+            Dog(Trick::Bark | Trick::Dig | Trick::Bow) => 39.,
+            Dog(_) => 25.,
             Bat => 46.,
-            Walk | Run | Held | Roll | Chase | Pounce | Startle => 34.,
+            Walk | Run | Held | Roll | Chase | Pounce | Startle | Fetch(_) => 34.,
             Sit | Sleep | Loaf | Doze => 11.,
             _ => 19.,
         };
@@ -680,7 +692,12 @@ impl Pose {
             self.roll_y = wrap(self.roll_y);
             velocity.roll_y = 0.;
         }
-        let goal = motion.target();
+        let mut goal = motion.target(look);
+        if look == Appearance::Westie && motion.action == Roll {
+            // Take the short arc across ±π, including if a roll is
+            // repeated or interrupted by another request mid-turn.
+            goal.roll_x = self.roll_x + wrap(goal.roll_x - self.roll_x);
+        }
         let dt = dt.min(0.05);
         let steps = ((dt * 240.).ceil() as u32).max(1);
         let h = dt / steps as f32;
@@ -703,10 +720,13 @@ impl Pose {
             head_yaw:0.8,0.6; head_pitch:0.8,0.5; head_roll:0.7,0.5; ear_back:0.95,0.35;
             tail_up:0.55,0.75; tail_curl:0.42,0.7; tail_side:0.5,0.5; tail_side_curl:0.4,0.55;
             roll_x:0.8,0.8; roll_y:0.8,1.; lift:1.,0.8; hip_r:1.,0.6; chest_r:1.,0.6;
-            attention:0.72,1.; pant:0.7,1.;
+            ear_tilt:1.,0.6; tongue:1.1,0.8; paw_turn:1.35,0.9;
             eye_open:2.,1.; mouth:1.4,0.7; tuck:1.2,1.; squash:0.9,0.34; tail_wave:0.6,1.;
         }
         if motion.action == Roll {
+            if look == Appearance::Westie {
+                self.roll_x = wrap(self.roll_x);
+            }
             self.roll_y = goal.roll_y;
             velocity.roll_y = 0.;
         } else {
@@ -716,6 +736,7 @@ impl Pose {
         self.squash = self.squash.clamp(-0.22, 0.2);
         self.eye_open = self.eye_open.clamp(0., 1.);
         self.mouth = self.mouth.max(0.);
+        self.tongue = self.tongue.clamp(0., 1.);
         self.tuck = self.tuck.clamp(0., 1.);
         self.ear_back = self.ear_back.clamp(-0.15, 1.);
     }

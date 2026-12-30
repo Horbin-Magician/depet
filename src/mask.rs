@@ -199,6 +199,53 @@ mod tests {
     }
 
     #[test]
+    fn westie_ruff_and_feet_stay_above_the_work_area_edge() {
+        use depet::{
+            behavior::{Action, Retrieve, Trick},
+            config::Appearance,
+            model::FOOT,
+        };
+        let mut gpu = Renderer::software().unwrap();
+        let mut buffer = SurfaceBuffer::default();
+        let mut model = Model::default();
+        for action in [
+            Action::Sleep,
+            Action::Loaf,
+            Action::Belly,
+            Action::Drape,
+            Action::Roll,
+        ]
+        .into_iter()
+        .chain(Trick::ALL.map(Action::Dog))
+        .chain([Retrieve::PickUp, Retrieve::Carry, Retrieve::Give].map(Action::Fetch))
+        {
+            for i in 0..8 {
+                let t = 0.17 + i as f32 * 0.21;
+                let heading = if action == Action::Drape {
+                    -1.38
+                } else {
+                    -2.48
+                };
+                let rig = Rig::still(action, t, heading).with_appearance(Appearance::Westie);
+                let orbit = if action == Action::Drape {
+                    0.
+                } else {
+                    i as f32 * 0.8
+                };
+                model.kitten(&rig, orbit);
+                let bgra = gpu.draw(&mut buffer, &model, 180).unwrap();
+                let mask = Mask::from_test(&bgra, 180);
+                let bottom = mask.data[1][3] as f32;
+                if action == Action::Drape {
+                    assert!(bottom > FOOT + 7. && bottom < FOOT + 20.);
+                } else {
+                    assert!(bottom <= FOOT + 2., "{action:?} at {t}, bottom {bottom}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn d3d_pixels_and_gdi_region_match_after_turn_and_resize() {
         let mut gpu = Renderer::software().unwrap();
         let mut buffer = SurfaceBuffer::default();

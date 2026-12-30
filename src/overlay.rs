@@ -29,7 +29,7 @@ impl Overlay {
     pub fn input(&self, pet: &mut Pet, screen: Screen) {
         let native = &self.desktop.native;
         for event in std::mem::take(&mut *native.events.borrow_mut()) {
-            if let Some(ball) = pet.ball {
+            if pet.ball.is_some() {
                 match event {
                     Event::Release {
                         placement: Placement { x, y, side },
@@ -39,14 +39,7 @@ impl Overlay {
                         let [x, y] = screen.local([x + side / 2, y + side]);
                         pet.throw_ball(x, y.max(0.), velocity.map(|v| v / screen.scale));
                     }
-                    Event::Tap(_) | Event::Jump => {
-                        let sign = if ball.x < screen.world().width * 0.5 {
-                            1.
-                        } else {
-                            -1.
-                        };
-                        pet.throw_ball(ball.x, ball.y, [315. * sign, 465.]);
-                    }
+                    Event::Tap(_) | Event::Jump => pet.toss_again(),
                     Event::Yarn => pet.toggle_ball(),
                     _ => {}
                 }
@@ -68,7 +61,7 @@ impl Overlay {
         cx: &mut Context<Self>,
     ) {
         let native = &self.desktop.native;
-        let Some(ball) = pet.ball else {
+        let Some(ball) = pet.ball.filter(|_| !pet.carrying()) else {
             self.hide();
             return;
         };

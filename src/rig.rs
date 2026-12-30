@@ -1,12 +1,12 @@
-//! Match desktop intents to Cat Cursor's Midnight animator. Motion is kept
+//! Match desktop intents to the selected pet's animator. Motion is kept
 //! separate from the inspection camera so an orbit never twists the neck.
 use crate::{
-    behavior::{Action, Pet, RUN_SPEED, WALK_SPEED},
+    behavior::{Action, Pet, RUN_SPEED, Retrieve, Trick, WALK_SPEED},
     config::Appearance,
     pose::{Eyes, Motion, Pose, cos, smooth, wrap},
 };
 use rand::Rng;
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 pub const DEFAULT_HEADING: f32 = -2.3;
 pub(crate) const WESTIE_HEADING: f32 = -2.48;
@@ -25,6 +25,7 @@ pub struct Rig {
     pub(crate) action: Action,
     pub(crate) elapsed: f32,
     pub(crate) quiet: bool,
+    pub(crate) yarn_spin: Option<f32>,
     pub(crate) peek: f32,
     pub notice: Option<crate::timer::Notice>,
     phase: f32,
@@ -45,7 +46,19 @@ impl Default for Rig {
 impl Rig {
     /// Sample a single pose in the same way as Still.Image / Animator.seek.
     pub fn still(action: Action, t: f32, heading: f32) -> Self {
+        let appearance = if matches!(action, Action::Dog(_) | Action::Fetch(_)) {
+            Appearance::Westie
+        } else {
+            Appearance::default()
+        };
+        Self::sample(action, t, heading, appearance)
+    }
+
+    fn sample(action: Action, t: f32, heading: f32, appearance: Appearance) -> Self {
         let gait = match action {
+            Action::Walk if appearance == Appearance::Westie => WALK_SPEED / DEFAULT_SCALE / 55.,
+            Action::Run if appearance == Appearance::Westie => RUN_SPEED / DEFAULT_SCALE / 106.,
+            Action::Fetch(Retrieve::Carry) => Retrieve::SPEED / DEFAULT_SCALE / 106.,
             Action::Walk => 1.6,
             Action::Run => 2.6,
             _ => 1.3,
@@ -65,16 +78,18 @@ impl Rig {
             sway: 0.,
         };
         Self {
-            appearance: Appearance::default(),
-            pose: motion.target(),
+            appearance,
+            pose: motion.target(appearance),
             heading,
-            eyes: motion.eyes(),
+            eyes: motion.eyes(appearance),
             age: t,
             shadow: 1.,
             velocity: Pose::default(),
             action,
             elapsed: t,
             quiet: false,
+            yarn_spin: matches!(action, Action::Fetch(Retrieve::Carry | Retrieve::Give))
+                .then_some(0.),
             peek: if action == Action::Peek {
                 cos(heading).signum() * smooth(t / 0.86) * (1. - smooth((t - 2.36) / 0.94))
             } else {
@@ -90,9 +105,12 @@ impl Rig {
             spin: Self::spin(action, t),
         }
     }
-    pub fn with_appearance(mut self, appearance: Appearance) -> Self {
-        self.appearance = appearance;
-        self
+    pub fn with_appearance(self, appearance: Appearance) -> Self {
+        if self.appearance == appearance {
+            self
+        } else {
+            Self::sample(self.action, self.elapsed, self.heading, appearance)
+        }
     }
     pub(crate) fn yaw(&self) -> f32 {
         self.heading + self.spin
@@ -127,9 +145,13 @@ impl Rig {
     pub fn update(&mut self, pet: &Pet, dt: f32) {
         self.quiet = false;
         use Action::*;
-        if dt <= 0. {
+        let changed = self.appearance != pet.appearance();
+        self.appearance = pet.appearance();
+        self.yarn_spin = pet.carrying().then_some(pet.spin);
+        if dt <= 0. && !changed {
             return;
         }
+        let dt = dt.max(1e-5);
         self.age = pet.age;
         // Stand first, then sit once the area has been quiet for six seconds.
         self.resting = if matches!(pet.action, Sit | Watch) {
@@ -151,29 +173,38 @@ impl Rig {
         } else {
             0.
         };
-        let target = match action {
-            Peek if pet.direction > 0. => -0.65,
-            Peek => -PI + 0.65,
-            Drape => -1.38,
-            Walk | Run | Bat | Stalk | Reach | Nuzzle | Pounce => {
-                if pet.direction < 0. {
-                    -PI
-                } else {
-                    0.
+        let target =
+            match action {
+                Peek if pet.direction > 0. => -0.65,
+                Peek => -PI + 0.65,
+                Drape => -1.38,
+                Walk | Run | Bat | Stalk | Reach | Nuzzle | Pounce | Fetch(_) => {
+                    if pet.direction < 0. { -PI } else { 0. }
                 }
-            }
-            Purr | Held | Roll | Chase => self.heading,
-            _ if self.resting < 0.35 && matches!(action, Watch | Sit) => self.heading,
-            Watch if self.appearance == Appearance::Westie => {
-                if cos(self.heading) <= 0. {
-                    WESTIE_HEADING
-                } else {
-                    -PI - WESTIE_HEADING
+                Purr | Held | Roll | Chase => self.heading,
+                _ if self.resting < 0.35 && matches!(action, Watch | Sit) => self.heading,
+                Dog(Trick::Dig | Trick::Sniff | Trick::Bow) => {
+                    let yaw = if action == Dog(Trick::Dig) {
+                        2.92
+                    } else {
+                        2.68
+                    };
+                    if cos(self.heading) <= 0. {
+                        -yaw
+                    } else {
+                        -PI + yaw
+                    }
                 }
-            }
-            _ if cos(self.heading) <= 0. => -2.35,
-            _ => -0.8,
-        };
+                Watch | Dog(_) | Tilt if self.appearance == Appearance::Westie => {
+                    if cos(self.heading) <= 0. {
+                        WESTIE_HEADING
+                    } else {
+                        -PI - WESTIE_HEADING
+                    }
+                }
+                _ if cos(self.heading) <= 0. => -2.35,
+                _ => -0.8,
+            };
         let delta = wrap(target - self.heading);
         // In a reversal, take the arc that keeps the face in view.
         let delta = if delta.abs() > 2.2 && (self.heading + delta / 2.).sin() > 0.1 {
@@ -181,18 +212,27 @@ impl Rig {
         } else {
             delta
         };
-        let turn = (delta * (1. - (-18. * dt).exp())).clamp(-15. * dt, 15. * dt);
+        let turn = if action == Fetch(Retrieve::Carry) {
+            // Lift before pivoting. The return route turns via the viewer
+            // so the toy stays in front of the muzzle on both approaches.
+            let yaw = -FRAC_PI_2 + pet.direction * PI * (Retrieve::pivot(t) - 0.5);
+            wrap(yaw - self.heading)
+        } else {
+            (delta * (1. - (-18. * dt).exp())).clamp(-15. * dt, 15. * dt)
+        };
         self.heading = wrap(self.heading + turn);
         self.turn += (turn / dt - self.turn) * (1. - (-20. * dt).exp());
 
         let unit = match action {
             Walk => WALK_SPEED,
             Run => RUN_SPEED,
+            Fetch(Retrieve::Carry) => Retrieve::SPEED,
             _ => 0.,
         } / DEFAULT_SCALE;
         let push = (unit - self.speed) * (1. - (-9. * dt).exp());
         self.speed += push;
         let gait = match action {
+            Run | Fetch(Retrieve::Carry) if self.appearance == Appearance::Westie => unit / 106.,
             Run => (unit / 120.).clamp(2., 3.4),
             Air => 2.6,
             Chase => 3.4,
@@ -221,8 +261,14 @@ impl Rig {
             zone: pet.zone,
             sway: pet.sway,
         };
-        self.eyes = motion.eyes();
-        self.pose.advance(&mut self.velocity, motion, dt);
+        self.eyes = motion.eyes(self.appearance);
+        if changed {
+            self.pose = motion.target(self.appearance);
+            self.velocity = Pose::default();
+        } else {
+            self.pose
+                .advance(&mut self.velocity, motion, self.appearance, dt);
+        }
         self.shadow = if action == Held {
             0.
         } else {

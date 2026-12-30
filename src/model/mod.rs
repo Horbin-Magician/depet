@@ -1,8 +1,10 @@
 //! Both pets use projected 3D bones. Toys use a separate indexed mesh pass.
 #[cfg_attr(target_os = "macos", path = "../macos/renderer.rs")]
 mod gpu;
+mod marks;
 mod midnight;
 pub use gpu::{Renderer, SurfaceBuffer};
+pub use marks::Stroke;
 pub use midnight::Reaction;
 #[cfg(windows)]
 mod mesh;
@@ -13,6 +15,10 @@ pub const SIDE: f32 = 180.;
 // At the default desktop projection Midnight's standing paw outline ends
 // at y=138.5. The remaining space lets a draped paw hang over a window.
 pub const FOOT: f32 = 139.;
+
+fn yarn_rotation(spin: f32) -> Quat {
+    Quat::from_rotation_z(-spin) * Quat::from_rotation_y(0.4 * spin.sin())
+}
 use crate::behavior::Action;
 use midnight::{Crop, Frame};
 
@@ -71,7 +77,7 @@ impl Model {
     pub fn yarn(&mut self, spin: f32) {
         self.cat.prims.clear();
         self.cat.reaction = None;
-        self.spin = Quat::from_rotation_z(-spin) * Quat::from_rotation_y(0.4 * spin.sin());
+        self.spin = yarn_rotation(spin);
     }
 }
 
@@ -124,7 +130,9 @@ mod tests {
                 .as_chunks::<4>()
                 .0
                 .iter()
-                .any(|&[b, g, r, a]| a == 255 && r > 200 && g < 175 && b > 80 && b < 190)
+                // Pink tongue has more blue than green. The warm peach
+                // lining of the ears has the opposite channel order.
+                .any(|&[b, g, r, a]| a == 255 && r > 200 && g < 175 && b > g && b < 190)
         };
         assert!(has_tongue(&dog));
         let sleeping = Rig::still(Action::Sleep, 2., -2.3).with_appearance(Appearance::Westie);

@@ -34,7 +34,9 @@ pub enum Trick {
 }
 
 impl Trick {
+    // The paws alternate. One full cycle brings the same foot forward.
     pub(crate) const DIG_START: f32 = 0.38;
+    pub(crate) const DIG_INTERVAL: f32 = 0.23;
 
     // Both native menus use the same order and tags 40 through 47.
     pub const ALL: [Self; 8] = [

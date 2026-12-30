@@ -362,13 +362,7 @@ impl Renderer {
                 let right = (left + stride).min(r);
                 let area = [left, side as i32 - bottom, right, side as i32 - top]
                     .map(|v| v as f32 / u.view[0]);
-                let mut count = 0;
-                for p in &model.cat.prims {
-                    if p.overlaps(area) {
-                        active[count] = *p;
-                        count += 1;
-                    }
-                }
+                let count = model.cat.tile(area, &mut active);
                 if count == 0 {
                     continue;
                 }
@@ -486,6 +480,29 @@ impl Renderer {
 mod tests {
     use super::*;
     use crate::{behavior::Action, rig::Rig};
+
+    #[test]
+    fn westie_tricks_keep_the_same_fur_and_shadow_across_software_tiles() {
+        use crate::behavior::{Retrieve, Trick};
+        let mut gpu = Renderer::software().unwrap();
+        let mut target = SurfaceBuffer::default();
+        let mut model = Model::default();
+        let actions = Trick::ALL
+            .map(Action::Dog)
+            .into_iter()
+            .chain([Retrieve::PickUp, Retrieve::Carry, Retrieve::Give].map(Action::Fetch));
+        for (i, action) in actions.enumerate() {
+            let rig = Rig::still(action, 0.53, -2.48);
+            for (angle, side) in [(0., 180), (-1.4, 90), (i as f32 * 0.77, 361)] {
+                model.kitten(&rig, angle);
+                let tiled = gpu.draw_desktop(&mut target, &model, side, true).unwrap();
+                std::mem::swap(&mut gpu.cat_ps, gpu.cat_cpu.as_mut().unwrap());
+                let full = gpu.draw_premultiplied(&mut target, &model, side).unwrap();
+                std::mem::swap(&mut gpu.cat_ps, gpu.cat_cpu.as_mut().unwrap());
+                assert!(tiled == full, "WARP {action:?} {side}px view {angle}");
+            }
+        }
+    }
 
     #[test]
     fn software_tiles_preserve_the_full_analytic_frame_at_edges_and_seams() {

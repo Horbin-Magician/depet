@@ -43,7 +43,7 @@ static void bubble(CGContextRef g, NSString *text, CGFloat x, CGFloat y, CGFloat
     label(text, size, 0, 0, 1, false);
 }
 
-static void purr(CGContextRef g, CGFloat x, CGFloat y, CGFloat t) {
+static void affection(CGContextRef g, CGFloat x, CGFloat y, CGFloat t, bool dog) {
     for (int i=0; i<4; ++i) {
         CGFloat k = t/1.5 - i*.16;
         if (k <= 0 || k >= 1) continue;
@@ -52,7 +52,8 @@ static void purr(CGContextRef g, CGFloat x, CGFloat y, CGFloat t) {
         CGContextTranslateCTM(g, x + (i%2 ? -1 : 1)*(17+i*4) + sin(k*8)*2, y-8+34*k);
         CGContextScaleCTM(g, r, r);
         CGContextSetGrayStrokeColor(g, .98, 1-k*k);
-        CGContextSetRGBFillColor(g, .90, .71, .22, 1-k*k);
+        if (dog) CGContextSetRGBFillColor(g, 1., .506, .565, 1-k*k);
+        else CGContextSetRGBFillColor(g, .90, .71, .22, 1-k*k);
         CGContextSetLineWidth(g, 2.4/r);
         CGContextMoveToPoint(g, 0, -.9);
         CGContextAddCurveToPoint(g, -1.5, .1, -.8, 1.25, 0, .5);
@@ -61,6 +62,7 @@ static void purr(CGContextRef g, CGFloat x, CGFloat y, CGFloat t) {
         CGContextDrawPath(g, kCGPathFillStroke);
         CGContextRestoreGState(g);
     }
+    if (dog) return;
     for (int sign=-1; sign<=1; sign+=2) {
         for (int i=0; i<2; ++i) {
             CGFloat a = 120 + sign*(46+i*5+sin(t*45)), b = a+sign*10./3.;
@@ -88,7 +90,25 @@ static void tap(CGContextRef g, CGFloat x, CGFloat y, CGFloat heading, CGFloat t
     }
 }
 
-bool depet_effect(uint8_t *pixels, uint32_t side, const float *p, int kind, float t, const char *labelText) {
+typedef struct { float path[8], alpha; } DePetStroke;
+
+static void motionLines(CGContextRef g, const DePetStroke *lines) {
+    for (int i=0; i<4; ++i) {
+        const float *v = lines[i].path;
+        CGFloat alpha = lines[i].alpha;
+        if (alpha <= .01) continue;
+        for (int layer=0; layer<2; ++layer) {
+            CGContextSetLineWidth(g, layer ? 1.4 : 3.6);
+            if (layer) CGContextSetRGBStrokeColor(g, .392, .349, .4, alpha);
+            else CGContextSetGrayStrokeColor(g, .98, alpha);
+            CGContextMoveToPoint(g, v[0], v[1]);
+            CGContextAddCurveToPoint(g, v[2], v[3], v[4], v[5], v[6], v[7]);
+            CGContextStrokePath(g);
+        }
+    }
+}
+
+bool depet_effect(uint8_t *pixels, uint32_t side, const float *p, int kind, float t, const char *labelText, const DePetStroke *strokes) {
     @autoreleasepool {
         CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
         CGContextRef g = CGBitmapContextCreate(pixels, side, side, 8, side*4, space,
@@ -110,8 +130,9 @@ bool depet_effect(uint8_t *pixels, uint32_t side, const float *p, int kind, floa
                     label(text, 9+9*k, p[3]+12+17*k+sin(k*7)*2, p[4]+2+36*k, MIN(1,k*6)*(1-k), true);
                 }
                 break;
-            case 3: purr(g, p[3], p[4], t); break;
+            case 3: case 5: affection(g, p[3], p[4], t, kind==5); break;
             case 4: tap(g, p[5], p[6], p[7], t); break;
+            case 6: motionLines(g, strokes); break;
         }
         [NSGraphicsContext restoreGraphicsState];
         CGContextRelease(g);

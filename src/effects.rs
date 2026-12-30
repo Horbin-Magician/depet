@@ -1,7 +1,7 @@
 //! Windows drawing port of the supplied Cat Cursor Effects.cs. Decorations
 //! are composited using the rig's projected anchors, then excluded from input.
 use depet::{
-    behavior::Action,
+    behavior::{Action, Trick},
     config::Appearance,
     model::Reaction,
     timer::{Cue, NOTICE_SECONDS},
@@ -159,7 +159,7 @@ impl Graphics {
             }
         }
     }
-    fn heart(&self, x: f32, y: f32, r: f32, k: f32) {
+    fn heart(&self, x: f32, y: f32, r: f32, k: f32, color: u32) {
         let Some(p) = Path::new() else { return };
         let points = [
             (0., -0.9),
@@ -180,12 +180,13 @@ impl Graphics {
             if let Some(pen) = Pen::new(fade(WHITE, k), 2.4, true) {
                 gd::GdipDrawPath(self.0, pen.0, p.0);
             }
-            if let Some(brush) = Brush::new(fade(0xe5b437, k)) {
+            if let Some(brush) = Brush::new(fade(color, k)) {
                 gd::GdipFillPath(self.0, brush.0.cast(), p.0);
             }
         }
     }
-    fn purr(&self, r: Reaction) {
+    fn affection(&self, r: Reaction) {
+        let dog = r.appearance == Appearance::Westie;
         for i in 0..4 {
             let k = r.t / 1.5 - i as f32 * 0.16;
             if k <= 0. || k >= 1. {
@@ -197,7 +198,11 @@ impl Graphics {
                 r.ear_y - 8. + 34. * k,
                 5.5 + (i % 3) as f32 * 1.6,
                 1. - k * k,
+                if dog { 0xff8190 } else { 0xe5b437 },
             );
+        }
+        if dog {
+            return;
         }
         let v = (r.t * 45.).sin();
         for side in [-1., 1.] {
@@ -212,7 +217,7 @@ impl Graphics {
             }
         }
     }
-    fn meow(&self, r: Reaction, label: &Label) {
+    fn call(&self, r: Reaction, label: &Label) {
         let pop = (r.t / 0.13).min(1.);
         let fade_out = ((r.t - 0.88) / 0.22).clamp(0., 1.);
         let size = 0.97 * (if pop < 1. { pop * 1.12 } else { 1. }) * (1. - fade_out * 0.35);
@@ -304,10 +309,10 @@ impl Graphics {
                         gd::GdipDrawLine(
                             self.0,
                             p.0,
-                            r.paw[0] + x * inner,
-                            r.paw[1] + y * inner,
-                            r.paw[0] + x * outer,
-                            r.paw[1] + y * outer,
+                            r.anchor[0] + x * inner,
+                            r.anchor[1] + y * inner,
+                            r.anchor[0] + x * outer,
+                            r.anchor[1] + y * outer,
                         );
                     }
                 }
@@ -421,19 +426,27 @@ impl Effects {
                 g.notice(r, label, n.age);
             } else {
                 match r.action {
-                    Action::Meow => {
+                    Action::Meow | Action::Dog(Trick::Bark) => {
                         let label = self
                             .calls
                             .iter()
                             .find(|(look, _)| *look == r.appearance)?
                             .1
                             .as_ref()?;
-                        g.meow(r, label);
+                        g.call(r, label);
                     }
-                    Action::Purr => g.purr(r),
+                    Action::Purr | Action::Dog(Trick::Wag) => g.affection(r),
                     Action::Sleep => g.sleep(r),
                     Action::Bat => g.tap(r),
-                    _ => return None,
+                    _ => {
+                        for stroke in r.strokes()?.iter().filter(|s| s.alpha > 0.01) {
+                            let [x0, y0, x1, y1, x2, y2, x3, y3] = stroke.path;
+                            for (rgb, width) in [(WHITE, 3.6), (0x645966, 1.4)] {
+                                let pen = Pen::new(fade(rgb, stroke.alpha), width, true)?;
+                                gd::GdipDrawBezier(g.0, pen.0, x0, y0, x1, y1, x2, y2, x3, y3);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -462,6 +475,53 @@ mod tests {
         rig::Rig,
         timer::Notice,
     };
+
+    #[test]
+    fn dog_gestures_leave_the_body_as_the_only_click_target() {
+        let mut gpu = Renderer::software().unwrap();
+        let mut surface = SurfaceBuffer::default();
+        let mut model = Model::default();
+        let effects = Effects::new().unwrap();
+        let mut extra = Vec::new();
+        for (trick, time) in [
+            (Trick::Bark, 0.32),
+            (Trick::Wag, 0.64),
+            (Trick::Shake, 0.44),
+            (Trick::Dig, 0.53),
+            (Trick::Sniff, 0.95),
+        ] {
+            let mut rig = Rig::still(Action::Dog(trick), time, -2.68);
+            model.kitten(&rig, 0.);
+            let mut body = gpu.draw_premultiplied(&mut surface, &model, 360).unwrap();
+            let original = body.clone();
+            let before = crate::mask::Mask::from_test(&body, 360);
+            effects
+                .paint(
+                    model.reaction(360).unwrap(),
+                    360,
+                    &mut body,
+                    &mut extra,
+                    surface.bounds(),
+                )
+                .unwrap();
+            assert!(
+                body != original
+                    || extra
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .any(|p| p[3] > 0 && p[2] > 0),
+                "{trick:?}"
+            );
+            assert!(
+                before == crate::mask::Mask::from_test(&body, 360),
+                "{trick:?}"
+            );
+            rig.silence_effects();
+            model.kitten(&rig, 0.);
+            assert!(model.reaction(360).is_none());
+        }
+    }
 
     #[test]
     fn reminder_bubbles_are_visible_but_do_not_enlarge_the_hit_mask() {
